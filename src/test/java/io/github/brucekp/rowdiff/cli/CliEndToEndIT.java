@@ -18,6 +18,7 @@ import java.sql.DriverManager;
 import java.util.function.IntSupplier;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /** CLI 端到端：双 MySQL 容器 → execute 全链路 → report.md + 退出码 0/1/2。 */
@@ -75,7 +76,24 @@ class CliEndToEndIT {
 
     @Test
     void unknownTableExitsTwo() {
-        assertEquals(2, CliMain.execute(args("no_such_table")));
+        int[] exit = new int[1];
+        String stderr = captureStderr(() -> exit[0] = CliMain.execute(args("no_such_table")));
+        assertEquals(2, exit[0]);
+        assertTrue(stderr.contains("no_such_table"), stderr);
+    }
+
+    /** 目标侧缺表：只在源侧建表；目标元数据加载失败应返回 2、错误点名表名、不产出报告。 */
+    @Test
+    void targetMissingTableExitsTwo() throws Exception {
+        String table = "only_source";
+        seed(SOURCE, table, 0.0);
+
+        int[] exit = new int[1];
+        String stderr = captureStderr(() -> exit[0] = CliMain.execute(args(table)));
+
+        assertEquals(2, exit[0]);
+        assertTrue(stderr.contains(table), stderr);
+        assertFalse(Files.exists(outDir.resolve("report.md")), "元数据阶段失败不应生成报告");
     }
 
     private String[] args(String table) {
@@ -107,6 +125,19 @@ class CliEndToEndIT {
             action.getAsInt();
         } finally {
             System.setOut(original);
+        }
+        return buffer.toString(StandardCharsets.UTF_8);
+    }
+
+    /** 捕获错误输出，供断言失败原因点名表名使用。 */
+    private static String captureStderr(IntSupplier action) {
+        PrintStream original = System.err;
+        ByteArrayOutputStream buffer = new ByteArrayOutputStream();
+        System.setErr(new PrintStream(buffer, true, StandardCharsets.UTF_8));
+        try {
+            action.getAsInt();
+        } finally {
+            System.setErr(original);
         }
         return buffer.toString(StandardCharsets.UTF_8);
     }

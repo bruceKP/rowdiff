@@ -61,7 +61,7 @@ public final class TableComparator {
             TableStatus status = (sourceRows == targetRows && mismatched == 0)
                     ? TableStatus.CONSISTENT : TableStatus.MISMATCH;
             TableResult result = new TableResult(spec.name(), status, sourceRows, targetRows, mismatched,
-                    List.of(), false, null, System.currentTimeMillis() - started);
+                    List.of(), false, null, System.currentTimeMillis() - started, 0);
             sink.finished(spec.name(), result);
             return result;
         } catch (SQLException e) {
@@ -78,7 +78,7 @@ public final class TableComparator {
     /** 失败隔离统一出口（spec §6.5）：-1 占位、elapsed 照算、sink.finished 照调。 */
     private TableResult failResult(TableSpec spec, ProgressSink sink, Exception e, long started) {
         TableResult failed = new TableResult(spec.name(), TableStatus.FAILED, -1, -1, -1,
-                List.of(), false, e.getMessage(), System.currentTimeMillis() - started);
+                List.of(), false, e.getMessage(), System.currentTimeMillis() - started, 0);
         sink.finished(spec.name(), failed);
         return failed;
     }

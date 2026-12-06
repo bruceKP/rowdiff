@@ -20,10 +20,12 @@ public final class Support {
     }
 
     /**
-     * 单表比对结果（9 组件终版，T5 起消费首组件 table 渲染报告）。
-     * details/detailsTruncated 由 T7 L3 接入，本任务恒为空列表。
+     * 单表比对结果（10 组件终版）。
+     * totalDiffRows 为截断前全量差异行数（spec §7 统计数字始终全量），T5 阶段 L3 未接入恒为 0，T7 填真值；
+     * details/detailsTruncated 由 T7 L3 接入，本任务恒为空列表/false。
      */
     public record TableResult(String table, TableStatus status, long sourceRows, long targetRows,
                               long mismatchedChunks, List<RowDiff> details,
-                              boolean detailsTruncated, String error, long elapsedMillis) {}
+                              boolean detailsTruncated, String error, long elapsedMillis,
+                              long totalDiffRows) {}
 }

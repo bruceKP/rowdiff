@@ -31,7 +31,7 @@ class MarkdownReportRendererTest {
         TableReport consistent = new TableReport("orders", TableStatus.CONSISTENT,
                 5000, 5000, 0, 0, null, List.of(), false);
         TableReport mismatch = new TableReport("users", TableStatus.MISMATCH,
-                5000, 4999, 2, details.size(), null, details, true);
+                5000, 4999, 2, 250, null, details, true);
 
         String md = new MarkdownReportRenderer()
                 .render(new ReportModel(RUN_INFO, List.of(consistent, mismatch)));
@@ -41,8 +41,8 @@ class MarkdownReportRendererTest {
         assertTrue(md.contains("jdbc:mysql://src:3306/demo"), md);
         assertTrue(md.contains("jdbc:mysql://tgt:3306/demo"), md);
         assertTrue(md.contains("| orders | 一致 | 5000 | 5000 | 0 | 0 |"), md);
-        // 差异行数（明细数 3）与截断标记随行输出
-        assertTrue(md.contains("| users | 不一致 | 5000 | 4999 | 2 | 3（已截断） |"), md);
+        // 明细数展示截断前全量差异行数（250），实际明细列表只有 3 条
+        assertTrue(md.contains("| users | 不一致 | 5000 | 4999 | 2 | 250（已截断） |"), md);
         assertTrue(md.contains("共 2 表，一致 1 表。"), md);
     }
 
@@ -57,17 +57,18 @@ class MarkdownReportRendererTest {
     }
 
     @Test
-    void builderCopiesEngineResultIntoReportModel() {
+    void builderUsesTotalDiffRowsForDetailsCount() {
         RowDiff detail = new RowDiff(DiffType.MISMATCH, "id=7", List.of());
         TableResult result = new TableResult("orders", TableStatus.MISMATCH,
-                10, 10, 1, List.of(detail), true, null, 5);
+                10, 10, 1, List.of(detail), true, null, 5, 42);
 
         ReportModel model = new ReportModelBuilder().build(RUN_INFO, List.of(result));
 
         assertEquals(1, model.tables().size());
         TableReport table = model.tables().get(0);
         assertEquals("orders", table.table());
-        assertEquals(1, table.detailsCount());
+        // 统计数字取截断前全量（42），不是实际保留的明细条数（1）
+        assertEquals(42, table.detailsCount());
         assertTrue(table.detailsTruncated());
         assertEquals(List.of(detail), table.details());
     }
