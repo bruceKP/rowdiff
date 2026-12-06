@@ -19,9 +19,17 @@ public class MysqlDialect implements Dialect {
     }
 
     @Override public String keysetPageSql(TableSpec table, int chunkSize) {
+        return pageSql(table, chunkSize, " WHERE " + quote(table.pk().name()) + " > ?");
+    }
+
+    @Override public String firstPageSql(TableSpec table, int chunkSize) {
+        return pageSql(table, chunkSize, "");
+    }
+
+    /** 首页与 keyset 页共享列清单/排序段，仅 WHERE 段不同（首页无起点）。 */
+    private String pageSql(TableSpec table, int chunkSize, String where) {
         String cols = table.columns().stream().map(c -> quote(c.name())).collect(Collectors.joining(","));
-        return "SELECT " + cols + " FROM " + quote(table.name())
-                + " WHERE " + quote(table.pk().name()) + " > ?"
+        return "SELECT " + cols + " FROM " + quote(table.name()) + where
                 + " ORDER BY " + quote(table.pk().name()) + " ASC LIMIT " + chunkSize;
     }
 }

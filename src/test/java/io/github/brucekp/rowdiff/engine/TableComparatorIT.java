@@ -9,7 +9,9 @@ import org.testcontainers.junit.jupiter.Testcontainers;
 
 import java.sql.Connection;
 import java.sql.DriverManager;
+import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.sql.Statement;
 import java.util.Set;
 
 import static io.github.brucekp.rowdiff.engine.Support.CompareOptions;
@@ -24,6 +26,7 @@ class TableComparatorIT {
 
     static final long ROWS = 10_000;
     static final String TABLE = "orders";
+    static final double DIFF_RATE = 0.001;
 
     @Container
     static final MySQLContainer<?> MYSQL = new MySQLContainer<>("mysql:8.0")
@@ -40,28 +43,37 @@ class TableComparatorIT {
 
     @Test
     void identicalTablesReportConsistent() throws Exception {
-        TableResult result = runCompare(0.0);
+        CountingSink sink = new CountingSink();
+        TableResult result = runCompare(0.0, sink);
         assertEquals(TABLE, result.table());
         assertEquals(TableStatus.CONSISTENT, result.status());
         assertEquals(ROWS, result.sourceRows());
         assertEquals(ROWS, result.targetRows());
         assertEquals(0, result.mismatchedChunks());
+        // L2 必须真实执行：10k 行 / 5000 行每块 = 2 块（防"空对空"空转假绿）
+        assertEquals(ROWS / 5000, sink.chunks());
         assertTrue(result.elapsedMillis() >= 0);
     }
 
     @Test
     void injectedDiffReportsMismatch() throws Exception {
-        TableResult result = runCompare(0.001);
+        CountingSink sink = new CountingSink();
+        TableResult result = runCompare(DIFF_RATE, sink);
         assertEquals(TABLE, result.table());
         assertEquals(TableStatus.MISMATCH, result.status());
         assertEquals(ROWS, result.sourceRows());
         assertEquals(ROWS, result.targetRows());
         assertTrue(result.mismatchedChunks() > 0,
                 "0.1% 注入率、行数相等时，块摘要应至少有一块不一致");
+        // 同种子下差异行数应≈rows*rate：mutate 不扰动随机流，无级联错位
+        long mutated = countMutated(MYSQL2);
+        long expected = Math.round(ROWS * DIFF_RATE);
+        assertTrue(mutated >= expected / 2 && mutated <= expected * 3,
+                "差异行数应≈rows*rate=" + expected + "，实际 " + mutated);
     }
 
     /** 两端同种子造数（目标端按 diffRate 注入差异），加载源端规格后跑 L1+L2。 */
-    private TableResult runCompare(double diffRate) throws Exception {
+    private TableResult runCompare(double diffRate, ProgressSink sink) throws Exception {
         try (Connection source = conn(MYSQL); Connection target = conn(MYSQL2)) {
             DemoDataGenerator.seed(source, TABLE, ROWS, 0.0);
             DemoDataGenerator.seed(target, TABLE, ROWS, diffRate);
@@ -71,11 +83,34 @@ class TableComparatorIT {
             return new TableComparator(5000)
                     .compare(spec, Dialects.of(MYSQL.getJdbcUrl()), source,
                             Dialects.of(MYSQL2.getJdbcUrl()), target,
-                            CompareOptions.DEFAULT, ProgressSink.noop(), null);
+                            CompareOptions.DEFAULT, sink, null);
+        }
+    }
+
+    /** 目标端篡改行计数（篡改行的 customer/status 带固定前缀，与基值不重叠）。 */
+    private long countMutated(MySQLContainer<?> c) throws SQLException {
+        try (Connection conn = conn(c); Statement st = conn.createStatement();
+             ResultSet rs = st.executeQuery("SELECT COUNT(*) FROM " + TABLE
+                     + " WHERE customer LIKE 'mutated-%' OR status LIKE 'corrupted%'")) {
+            rs.next();
+            return rs.getLong(1);
         }
     }
 
     private Connection conn(MySQLContainer<?> c) throws SQLException {
         return DriverManager.getConnection(c.getJdbcUrl(), c.getUsername(), c.getPassword());
+    }
+
+    /** 计数器 sink：chunkDone 记录累计块数，用于证明 L2 真实执行。 */
+    private static final class CountingSink implements ProgressSink {
+        private long chunks;
+
+        @Override public void began(String table) {}
+
+        @Override public void chunkDone(String table, long chunksDone) { this.chunks = chunksDone; }
+
+        @Override public void finished(String table, TableResult result) {}
+
+        long chunks() { return this.chunks; }
     }
 }

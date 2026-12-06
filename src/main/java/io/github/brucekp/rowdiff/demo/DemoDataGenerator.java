@@ -13,6 +13,11 @@ import java.util.Random;
 /** 造数 + 差异注入。同一种子两端跑出同一批行；diffRate&gt;0 时按概率篡改非主键列。 */
 public final class DemoDataGenerator {
 
+    /** 篡改金额的固定偏移：pad=0 时也必须产生可见差异。 */
+    private static final BigDecimal MUTATE_AMOUNT_DELTA = new BigDecimal("0.01");
+    /** 篡改时间戳的固定偏移（毫秒）：pad=0 时也必须产生可见差异。 */
+    private static final long MUTATE_MILLIS = 1000L;
+
     private DemoDataGenerator() {}
 
     /** 测试便捷入口：从连接元数据推方言，固定 seed=42、pad=0。 */
@@ -64,33 +69,27 @@ public final class DemoDataGenerator {
                 + " VALUES (?,?,?,?,?)")) {
             for (long id = 1; id <= rows; id++) {
                 boolean mutate = rnd.nextDouble() < diffRate;
+                // 无条件抽满四个基值：mutate 只覆盖结果、不改变抽取次数，
+                // 否则篡改行会跳过随机抽取，下游随机流与对端错位、差异行数级联放大
+                String customer = "customer-" + rnd.nextInt(1000);
+                BigDecimal amount = BigDecimal.valueOf(rnd.nextInt(1_000_000), 2);
+                String status = rnd.nextBoolean() ? "ACTIVE" : "INACTIVE";
+                long createdAt = 1_760_000_000_000L + rnd.nextInt(31_536_000) * 1000L;
+                if (mutate) {
+                    customer = "mutated-" + pad;
+                    amount = amount.add(MUTATE_AMOUNT_DELTA);
+                    status = "corrupted" + pad;
+                    createdAt += MUTATE_MILLIS + pad;
+                }
                 ps.setLong(1, id);
-                ps.setString(2, customer(rnd, mutate, pad));
-                ps.setBigDecimal(3, amount(rnd, mutate, pad));
-                ps.setString(4, status(rnd, mutate, pad));
-                ps.setTimestamp(5, timestamp(rnd, mutate, pad));
+                ps.setString(2, customer);
+                ps.setBigDecimal(3, amount);
+                ps.setString(4, status);
+                ps.setTimestamp(5, new java.sql.Timestamp(createdAt));
                 ps.addBatch();
                 if (id % 5000 == 0) ps.executeBatch();
             }
             ps.executeBatch();
         }
-    }
-
-    private static String customer(Random r, boolean mutate, int pad) {
-        return mutate ? "mutated-" + pad : "customer-" + r.nextInt(1000);
-    }
-
-    private static BigDecimal amount(Random r, boolean mutate, int pad) {
-        BigDecimal v = BigDecimal.valueOf(r.nextInt(1_000_000), 2);
-        return mutate ? v.add(BigDecimal.valueOf(pad)) : v;
-    }
-
-    private static String status(Random r, boolean mutate, int pad) {
-        return mutate ? "corrupted" + pad : (r.nextBoolean() ? "ACTIVE" : "INACTIVE");
-    }
-
-    private static java.sql.Timestamp timestamp(Random r, boolean mutate, int pad) {
-        long base = 1_760_000_000_000L + r.nextInt(31_536_000) * 1000L;
-        return new java.sql.Timestamp(base + (mutate ? pad : 0));
     }
 }

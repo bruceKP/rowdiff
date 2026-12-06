@@ -36,6 +36,12 @@ class DmDialectTest {
     }
 
     @Test
+    void firstPageSqlUsesDoubleQuotesAndOmitsWhere() {
+        String sql = dialect.firstPageSql(orders(), 5000);
+        assertEquals("SELECT \"id\",\"customer\" FROM \"orders\" ORDER BY \"id\" ASC LIMIT 5000", sql);
+    }
+
+    @Test
     void countSql() {
         assertEquals("SELECT COUNT(*) FROM \"orders\"", dialect.countSql("orders"));
     }

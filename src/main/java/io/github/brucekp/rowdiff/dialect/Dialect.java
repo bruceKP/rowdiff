@@ -16,4 +16,10 @@ public interface Dialect {
 
     /** keyset 分页：显式列清单 + 主键上推起跑点，无 OFFSET 深翻页（spec §6.3）。 */
     String keysetPageSql(TableSpec table, int chunkSize);
+
+    /**
+     * 首页页 SQL：无起点（无 WHERE），显式列清单 + 主键升序 + LIMIT。
+     * 首页不能走 keyset 绑定 NULL——`pk &gt; NULL` 在三值逻辑下恒为 UNKNOWN，会取回空页。
+     */
+    String firstPageSql(TableSpec table, int chunkSize);
 }
