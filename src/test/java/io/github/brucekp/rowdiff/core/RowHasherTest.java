@@ -51,6 +51,34 @@ class RowHasherTest {
     }
 
     @Test
+    void valueCannotSwallowNextFramePrefix() {
+        // 碰撞例（修复前 value 未 hex 可吞后续帧 len: 前缀）：
+        // cols[(a)]+values["A2:nm1:"] 与 cols[(a,nm)]+values["A",""] 曾产生相同字节流
+        String h1 = hasher.hash(List.of(new ColumnSpec("a", Types.VARCHAR, "varchar", 0)),
+                List.of("A2:nm1:"), NormalizeOptions.DEFAULT);
+        String h2 = hasher.hash(List.of(new ColumnSpec("a", Types.VARCHAR, "varchar", 0),
+                                        new ColumnSpec("nm", Types.VARCHAR, "varchar", 1)),
+                List.of("A", ""), NormalizeOptions.DEFAULT);
+        assertNotEquals(h1, h2);
+    }
+
+    @Test
+    void fixedDigestVector() {
+        // 帧格式防漂移：帧 = len:name:present(:hex(value))，先喂 name 字节数/名，再喂 present 位与 value hex
+        String h = hasher.hash(cols(), List.of("x", 1), NormalizeOptions.DEFAULT);
+        assertEquals("e899a55255ea0dfcf6226319e3e9e7ef9293cf1452da080dfe21523a13cc52b4", h);
+    }
+
+    @Test
+    void fixedDigestVectorForCjkColumnName() {
+        // 列名 "价" 的 UTF-8 字节数为 3：锁定长度前缀按字节数而非字符数入帧，防中文列名格式漂移
+        String h = hasher.hash(List.of(new ColumnSpec("价", Types.VARCHAR, "varchar", 0),
+                                       new ColumnSpec("b", Types.INTEGER, "int", 1)),
+                List.of("x", 1), NormalizeOptions.DEFAULT);
+        assertEquals("be6e1b12cfdc1ae8be3471d1f33fbb91d4e47c95adc5de18384404ad0c3635db", h);
+    }
+
+    @Test
     void chunkDigestOrderSignificant() {
         var ch = new ChunkHasher();
         String d1 = ch.digest(List.of(hasher.hash(cols(), List.of("a", 1), NormalizeOptions.DEFAULT),

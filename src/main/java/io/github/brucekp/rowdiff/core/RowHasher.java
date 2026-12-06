@@ -10,8 +10,11 @@ import java.util.HexFormat;
 import java.util.List;
 
 /**
- * 行哈希：每列贡献一帧 `len:hex(name):present(:hex(value))`，按列序续喂同一个 SHA-256。
- * 长度前缀 + hex 编码防列拼接歧义；present 位区分 null 与 "null" 字符串（spec §6.2 D1）。
+ * 行哈希：每列贡献一帧 `len:name:present(:hex(value))`，按列序续喂同一个 SHA-256。
+ * 长度前缀取列名 UTF-8 字节数（bytes.length，兼容中文列名）；value 先经
+ * {@link ValueNormalizer} 规范化再 hex 编码——hex 字符集不含 ':'，值无法吞掉
+ * 后续帧的 `len:` 前缀，杜绝列拼接歧义；present 位区分 null 与 "null"
+ * 字符串（spec §6.2 D1）。
  */
 public final class RowHasher {
 
@@ -32,7 +35,8 @@ public final class RowHasher {
             } else {
                 md.update((byte) '1');
                 md.update((byte) ':');
-                md.update(normalizer.normalize(raw, col, opts).getBytes(StandardCharsets.UTF_8));
+                byte[] normalized = normalizer.normalize(raw, col, opts).getBytes(StandardCharsets.UTF_8);
+                md.update(HexFormat.of().formatHex(normalized).getBytes(StandardCharsets.US_ASCII));
             }
         }
         return HexFormat.of().formatHex(md.digest());
