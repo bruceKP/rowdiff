@@ -1,0 +1,139 @@
+package io.github.brucekp.rowdiff.engine;
+
+import io.github.brucekp.rowdiff.core.ChunkHasher;
+import io.github.brucekp.rowdiff.core.RowHasher;
+import io.github.brucekp.rowdiff.dialect.Dialect;
+import io.github.brucekp.rowdiff.model.NormalizeOptions;
+import io.github.brucekp.rowdiff.model.TableSpec;
+
+import java.sql.Connection;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.Semaphore;
+import java.util.stream.Collectors;
+
+import static io.github.brucekp.rowdiff.engine.Support.CompareOptions;
+import static io.github.brucekp.rowdiff.engine.Support.RowData;
+import static io.github.brucekp.rowdiff.engine.Support.TableResult;
+import static io.github.brucekp.rowdiff.engine.Support.TableStatus;
+
+/**
+ * L1 行数 + L2 keyset 分块哈希（spec §6.1）。L3 明细由 Task 7 接入。失败隔离到本表（§6.5）。
+ * keyset 起点两侧共用源端 lastPk 推进（WHERE pk &gt; ?，边界行不入下一块）。
+ */
+public final class TableComparator {
+
+    private final int chunkSize;
+    private final RowHasher rowHasher = new RowHasher();
+    private final ChunkHasher chunkHasher = new ChunkHasher();
+
+    public TableComparator(int chunkSize) {
+        this.chunkSize = chunkSize;
+    }
+
+    public TableResult compare(TableSpec spec, Dialect sourceDialect, Connection source,
+                               Dialect targetDialect, Connection target,
+                               CompareOptions opts, ProgressSink sink, Semaphore connLimit) {
+        sink.began(spec.name());
+        long started = System.currentTimeMillis();
+        try {
+            long sourceRows = count(source, sourceDialect, spec.name());
+            long targetRows = count(target, targetDialect, spec.name());
+            long chunks = 0;
+            long mismatched = 0;
+            Object lastPk = null;
+            while (true) {
+                List<RowData> src = fetchPage(source, sourceDialect, spec, lastPk, connLimit);
+                if (src.isEmpty()) break;
+                List<RowData> tgt = fetchPage(target, targetDialect, spec, lastPk, connLimit);
+                String srcDigest = digest(spec, src, opts.normalize());
+                String tgtDigest = digest(spec, tgt, opts.normalize());
+                chunks++;
+                if (!srcDigest.equals(tgtDigest)) {
+                    mismatched++;
+                }
+                lastPk = src.get(src.size() - 1).pk();
+                sink.chunkDone(spec.name(), chunks);
+            }
+            TableStatus status = (sourceRows == targetRows && mismatched == 0)
+                    ? TableStatus.CONSISTENT : TableStatus.MISMATCH;
+            TableResult result = new TableResult(spec.name(), status, sourceRows, targetRows, mismatched,
+                    List.of(), false, null, System.currentTimeMillis() - started);
+            sink.finished(spec.name(), result);
+            return result;
+        } catch (SQLException e) {
+            TableResult failed = new TableResult(spec.name(), TableStatus.FAILED, -1, -1, -1,
+                    List.of(), false, e.getMessage(), System.currentTimeMillis() - started);
+            sink.finished(spec.name(), failed);
+            return failed;
+        }
+    }
+
+    private long count(Connection c, Dialect d, String table) throws SQLException {
+        try (var st = c.createStatement(); var rs = st.executeQuery(d.countSql(table))) {
+            rs.next();
+            return rs.getLong(1);
+        }
+    }
+
+    /**
+     * 拉一个 keyset 页。显式列清单由页 SQL 生成（不用 *）；
+     * values 按 spec.columns() 顺序 rs.getObject(i+1)，主键值取 rs.getObject(pkIndex+1)。
+     * 首页无起点时不能绑定 NULL：`pk > NULL` 三值逻辑恒为 UNKNOWN，一行也取不回——
+     * 故首页改用无 WHERE 的方言 quoting 页 SQL，后续页绑定 lastPk 走 Dialect.keysetPageSql。
+     * 注：dispatch 裁定的 5 参签名带 static 与简报实现备注「用实例字段 chunkSize 拼 SQL」不可并存，
+     * 参数表与可见性按裁定逐字保留，方法体落地为实例方法以取 chunkSize。
+     */
+    List<RowData> fetchPage(Connection c, Dialect d, TableSpec spec,
+                            Object lastPk, Semaphore connLimit) throws SQLException {
+        List<RowData> rows = new ArrayList<>();
+        if (connLimit != null) {
+            try {
+                connLimit.acquire();
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new SQLException("等待连接许可被中断", e);
+            }
+        }
+        try {
+            String sql = lastPk == null ? firstPageSql(d, spec) : d.keysetPageSql(spec, chunkSize);
+            try (PreparedStatement ps = c.prepareStatement(sql)) {
+                if (lastPk != null) {
+                    ps.setObject(1, lastPk);
+                }
+                try (ResultSet rs = ps.executeQuery()) {
+                    int n = spec.columns().size();
+                    while (rs.next()) {
+                        List<Object> values = new ArrayList<>(n);
+                        for (int i = 0; i < n; i++) {
+                            values.add(rs.getObject(i + 1));
+                        }
+                        rows.add(new RowData(rs.getObject(spec.pkIndex() + 1), values));
+                    }
+                }
+            }
+        } finally {
+            if (connLimit != null) connLimit.release();
+        }
+        return rows;
+    }
+
+    /** 首页页 SQL：无 WHERE 起点，与 Dialect.keysetPageSql 同形（显式列清单 + 主键升序 + LIMIT）。 */
+    private String firstPageSql(Dialect d, TableSpec spec) {
+        String cols = spec.columns().stream()
+                .map(colm -> d.quote(colm.name()))
+                .collect(Collectors.joining(","));
+        return "SELECT " + cols + " FROM " + d.quote(spec.name())
+                + " ORDER BY " + d.quote(spec.pk().name()) + " ASC LIMIT " + chunkSize;
+    }
+
+    private String digest(TableSpec spec, List<RowData> page, NormalizeOptions opts) {
+        List<String> rowHashes = page.stream()
+                .map(r -> rowHasher.hash(spec.columns(), r.values(), opts))
+                .collect(Collectors.toList());
+        return chunkHasher.digest(rowHashes);
+    }
+}
