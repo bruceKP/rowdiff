@@ -1,0 +1,48 @@
+package io.github.brucekp.rowdiff.core;
+
+import io.github.brucekp.rowdiff.model.ColumnSpec;
+import io.github.brucekp.rowdiff.model.NormalizeOptions;
+
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.util.HexFormat;
+import java.util.List;
+
+/**
+ * 行哈希：每列贡献一帧 `len:hex(name):present(:hex(value))`，按列序续喂同一个 SHA-256。
+ * 长度前缀 + hex 编码防列拼接歧义；present 位区分 null 与 "null" 字符串（spec §6.2 D1）。
+ */
+public final class RowHasher {
+
+    private final ValueNormalizer normalizer = new ValueNormalizer();
+
+    public String hash(List<ColumnSpec> cols, List<Object> values, NormalizeOptions opts) {
+        MessageDigest md = sha256();
+        for (int i = 0; i < cols.size(); i++) {
+            ColumnSpec col = cols.get(i);
+            byte[] name = col.name().getBytes(StandardCharsets.UTF_8);
+            md.update(String.valueOf(name.length).getBytes(StandardCharsets.US_ASCII));
+            md.update((byte) ':');
+            md.update(name);
+            md.update((byte) ':');
+            Object raw = values.get(i);
+            if (raw == null) {
+                md.update((byte) '0');
+            } else {
+                md.update((byte) '1');
+                md.update((byte) ':');
+                md.update(normalizer.normalize(raw, col, opts).getBytes(StandardCharsets.UTF_8));
+            }
+        }
+        return HexFormat.of().formatHex(md.digest());
+    }
+
+    static MessageDigest sha256() {
+        try {
+            return MessageDigest.getInstance("SHA-256");
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+}
