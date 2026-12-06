@@ -25,6 +25,11 @@ class MysqlDialectTest {
     }
 
     @Test
+    void quoteDoublesEmbeddedBackticks() {
+        assertEquals("`a``b`", dialect.quote("a`b"));
+    }
+
+    @Test
     void keysetSqlUsesColumnListAndLimitWithoutOffset() {
         String sql = dialect.keysetPageSql(orders(), 5000);
         assertEquals("SELECT `id`,`customer` FROM `orders` WHERE `id` > ? ORDER BY `id` ASC LIMIT 5000", sql);

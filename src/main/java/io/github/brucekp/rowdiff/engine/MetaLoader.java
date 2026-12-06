@@ -37,7 +37,7 @@ public final class MetaLoader {
         if (pkNames.size() > 1) {
             throw new IllegalStateException("表 " + tableName + " 主键为复合主键，v0.3 支持");
         }
-        // 列清单（保序）
+        // 列清单（读取后按 ORDINAL_POSITION 升序排序，防驱动不保序）
         List<ColumnSpec> columns = new ArrayList<>();
         try (ResultSet rs = md.getColumns(conn.getCatalog(), conn.getSchema(), tableName, null)) {
             while (rs.next()) {
@@ -47,9 +47,11 @@ public final class MetaLoader {
                         rs.getInt("ORDINAL_POSITION")));
             }
         }
+        columns = orderByOrdinal(columns);
+        // 大小写敏感实例必须精确匹配（spec §6.5）：主键名与列清单同源同大小写，equals 在两类实例都正确
         int pkIndex = -1;
         for (int i = 0; i < columns.size(); i++) {
-            if (columns.get(i).name().equalsIgnoreCase(pkNames.get(0))) {
+            if (columns.get(i).name().equals(pkNames.get(0))) {
                 pkIndex = i;
                 break;
             }
@@ -60,5 +62,12 @@ public final class MetaLoader {
                     + " 不在元数据列清单中（检查大小写敏感设置）");
         }
         return new TableSpec(tableName, columns.get(pkIndex), columns, pkIndex);
+    }
+
+    /** 按 ColumnSpec.ordinal（1 起始的元数据 ORDINAL_POSITION）升序返回新列表，不改动入参。 */
+    static List<ColumnSpec> orderByOrdinal(List<ColumnSpec> columns) {
+        List<ColumnSpec> sorted = new ArrayList<>(columns);
+        sorted.sort(Comparator.comparingInt(ColumnSpec::ordinal));
+        return sorted;
     }
 }
