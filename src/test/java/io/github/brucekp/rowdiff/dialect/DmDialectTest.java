@@ -1,0 +1,42 @@
+package io.github.brucekp.rowdiff.dialect;
+
+import io.github.brucekp.rowdiff.model.ColumnSpec;
+import io.github.brucekp.rowdiff.model.TableSpec;
+import org.junit.jupiter.api.Test;
+
+import java.sql.Types;
+import java.util.List;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+class DmDialectTest {
+
+    private final Dialect dialect = new DmDialect();
+
+    private TableSpec orders() {
+        ColumnSpec pk = new ColumnSpec("id", Types.BIGINT, "bigint", 0);
+        ColumnSpec c2 = new ColumnSpec("customer", Types.VARCHAR, "varchar", 1);
+        return new TableSpec("orders", pk, List.of(pk, c2), 0);
+    }
+
+    @Test
+    void quotesWithDoubleQuotes() {
+        assertEquals("\"orders\"", dialect.quote("orders"));
+    }
+
+    @Test
+    void keysetSqlUsesDoubleQuotesAndLimit() {
+        String sql = dialect.keysetPageSql(orders(), 5000);
+        assertEquals("SELECT \"id\",\"customer\" FROM \"orders\" WHERE \"id\" > ? ORDER BY \"id\" ASC LIMIT 5000", sql);
+    }
+
+    @Test
+    void countSql() {
+        assertEquals("SELECT COUNT(*) FROM \"orders\"", dialect.countSql("orders"));
+    }
+
+    @Test
+    void dmDialectPickedByUrl() {
+        assertTrue(Dialects.of("jdbc:dm://localhost:5236") instanceof DmDialect);
+    }
+}
