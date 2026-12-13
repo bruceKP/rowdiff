@@ -36,6 +36,14 @@
       <version>8.4.0</version>
       <scope>runtime</scope>
     </dependency>
+    <!-- 达梦 JDBC 驱动（专有二进制）：仅编译/测试期可见，不进 fat jar（provided + 下方 shade 排除）；
+         运行时由使用者自带驱动，java -cp rowdiff.jar;DmJdbcDriver18.jar ... 加载 -->
+    <dependency>
+      <groupId>com.dameng</groupId>
+      <artifactId>DmJdbcDriver18</artifactId>
+      <version>8.1.3.140</version>
+      <scope>provided</scope>
+    </dependency>
     <dependency>
       <groupId>org.junit.jupiter</groupId>
       <artifactId>junit-jupiter</artifactId>
@@ -99,4 +107,30 @@
       </plugin>
     </plugins>
   </build>
+  <profiles>
+    <!-- -Pdm：只跑 @Tag("dm") 的达梦跨库集成测试（需要本机达梦实例，见 docker-compose.yml 与 scripts/dm8-sensitive.sh）。
+         默认构建不走本 profile，沿用上面的 excludedGroups=dm，不跑达梦组。 -->
+    <profile>
+      <id>dm</id>
+      <build>
+        <plugins>
+          <plugin>
+            <groupId>org.apache.maven.plugins</groupId>
+            <artifactId>maven-surefire-plugin</artifactId>
+            <version>3.2.5</version>
+            <configuration>
+              <!-- 达梦组按 @Tag 选取，不受默认类名模式（*Test）限制：否则 *IT 结尾的 DmCompareIT 不会被选中 -->
+              <includes>
+                <include>**/*Test.java</include>
+                <include>**/*IT.java</include>
+              </includes>
+              <groups>dm</groups>
+              <!-- 覆盖默认构建的 excludedGroups=dm，否则 dm 组会被自己排除掉 -->
+              <excludedGroups combine.self="override"/>
+            </configuration>
+          </plugin>
+        </plugins>
+      </build>
+    </profile>
+  </profiles>
 </project>

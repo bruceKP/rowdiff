@@ -1,0 +1,24 @@
+# rowdiff 开发环境：MySQL 8 + 达梦 DM8（MySQL↔达梦跨库核对用）。
+# 启动：docker compose up -d（本机已有同名端口占用时不要启动，先停掉占用 3306/5236 的容器）。
+# 达梦账号：SYSDBA / SYSDBA。镜像里的库是预初始化的，启动脚本 /startDm.sh 不读任何环境变量
+#（PAGE_SIZE 仅作占位，实际生效的是镜像内置实例的初始化参数）。
+# 大小写敏感实例无法用环境变量得到，见 scripts/dm8-sensitive.sh。
+services:
+  mysql:
+    image: mysql:8.0
+    ports:
+      - "3306:3306"
+    environment:
+      MYSQL_ROOT_PASSWORD: rowdiff
+      MYSQL_DATABASE: demo
+    command: ["--default-time-zone=+08:00"]
+  dm8:
+    image: laglangyue/dmdb8
+    ports:
+      - "5236:5236"
+    environment:
+      PAGE_SIZE: 16
+    volumes:
+      - dm8_data:/opt/dmdbms/data
+volumes:
+  dm8_data:
