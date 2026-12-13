@@ -1,13 +1,15 @@
 package io.github.brucekp.rowdiff.report;
 
 import io.github.brucekp.rowdiff.engine.Support.TableStatus;
+import io.github.brucekp.rowdiff.model.ColumnDiff;
 import io.github.brucekp.rowdiff.model.ReportModel;
+import io.github.brucekp.rowdiff.model.RowDiff;
 import io.github.brucekp.rowdiff.model.RunInfo;
 import io.github.brucekp.rowdiff.model.TableReport;
 
 import java.time.Instant;
 
-/** Markdown 报告：CI 可贴、可进 git（spec §7）。状态文案用中文，便于交付直接阅读。 */
+/** Markdown 报告：表级汇总 + 差异明细，CI 可贴、可进 git（spec §7）。状态文案用中文，便于交付直接阅读。 */
 public final class MarkdownReportRenderer {
 
     public String render(ReportModel report) {
@@ -20,7 +22,8 @@ public final class MarkdownReportRenderer {
                 .append(" / 目标库：").append(info.targetUrl()).append('\n');
         out.append("- 耗时：").append(info.elapsedMillis()).append(" ms / 分块大小：")
                 .append(info.chunkSize()).append("\n\n");
-        out.append("| 表 | 状态 | 源行数 | 目标行数 | 不一致块 | 明细数 |\n");
+        // 「差异行数」是截断前的全量差异行数（spec §7 统计数字始终全量），不是明细条数
+        out.append("| 表 | 状态 | 源行数 | 目标行数 | 不一致块 | 差异行数 |\n");
         out.append("|---|---|---|---|---|---|\n");
         for (TableReport t : report.tables()) {
             out.append("| ").append(t.table()).append(" | ").append(statusText(t)).append(" | ")
@@ -32,7 +35,35 @@ public final class MarkdownReportRenderer {
                 .filter(t -> t.status() == TableStatus.CONSISTENT).count();
         out.append("\n共 ").append(report.tables().size()).append(" 表，一致 ")
                 .append(ok).append(" 表。\n");
+        for (TableReport t : report.tables()) {
+            renderDetails(out, t);
+        }
         return out.toString();
+    }
+
+    /** 差异明细节（spec §7）：只给有差异行的表输出；每个列级差异占一行，单侧独有的行列留空。 */
+    private static void renderDetails(StringBuilder out, TableReport t) {
+        if (t.details().isEmpty() && !t.detailsTruncated()) {
+            return;
+        }
+        out.append("\n## ").append(t.table()).append(" 差异明细（")
+                .append(t.detailsTruncated() ? "前 " : "共 ").append(t.details().size()).append(" 行）\n\n");
+        out.append("| 类型 | 主键 | 列 | 源值 | 目标值 |\n");
+        out.append("|---|---|---|---|---|\n");
+        for (RowDiff d : t.details()) {
+            if (d.columns().isEmpty()) {
+                out.append("| ").append(d.type()).append(" | ").append(d.pkDisplay()).append(" | | | |\n");
+                continue;
+            }
+            for (ColumnDiff c : d.columns()) {
+                out.append("| ").append(d.type()).append(" | ").append(d.pkDisplay()).append(" | ")
+                        .append(c.column()).append(" | ").append(c.sourceDisplay()).append(" | ")
+                        .append(c.targetDisplay()).append(" |\n");
+            }
+        }
+        if (t.detailsTruncated()) {
+            out.append("\n（明细已截断，完整差异行数统计见上表）\n");
+        }
     }
 
     private static String statusText(TableReport t) {

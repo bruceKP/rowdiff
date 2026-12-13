@@ -10,12 +10,14 @@ import io.github.brucekp.rowdiff.model.RunInfo;
 import io.github.brucekp.rowdiff.model.TableReport;
 import org.junit.jupiter.api.Test;
 
+import java.util.Collections;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-/** Markdown 报告渲染（纯函数）：表级汇总 + 中文状态 + 报告路径。 */
+/** Markdown 报告渲染（纯函数）：表级汇总 + 差异明细节 + 中文状态 + 报告路径。 */
 class MarkdownReportRendererTest {
 
     private static final RunInfo RUN_INFO = new RunInfo(1_760_000_000_000L, 1234L, 5000,
@@ -41,7 +43,7 @@ class MarkdownReportRendererTest {
         assertTrue(md.contains("jdbc:mysql://src:3306/demo"), md);
         assertTrue(md.contains("jdbc:mysql://tgt:3306/demo"), md);
         assertTrue(md.contains("| orders | 一致 | 5000 | 5000 | 0 | 0 |"), md);
-        // 明细数展示截断前全量差异行数（250），实际明细列表只有 3 条
+        // 「差异行数」展示截断前全量差异行数（250），实际明细列表只有 3 条
         assertTrue(md.contains("| users | 不一致 | 5000 | 4999 | 2 | 250（已截断） |"), md);
         assertTrue(md.contains("共 2 表，一致 1 表。"), md);
     }
@@ -71,5 +73,59 @@ class MarkdownReportRendererTest {
         assertEquals(42, table.detailsCount());
         assertTrue(table.detailsTruncated());
         assertEquals(List.of(detail), table.details());
+    }
+
+    @Test
+    void rendersDiffDetailTablePerTable() {
+        List<RowDiff> details = List.of(
+                new RowDiff(DiffType.MISMATCH, "42", List.of(
+                        new ColumnDiff("amount", "100.5", "99.5"),
+                        new ColumnDiff("status", "ACTIVE", "INACTIVE"))),
+                new RowDiff(DiffType.ONLY_SOURCE, "43", List.of()),
+                new RowDiff(DiffType.ONLY_TARGET, "44", List.of()));
+        TableReport mismatch = new TableReport("orders", TableStatus.MISMATCH,
+                5000, 5000, 1, 3, null, details, false);
+
+        String md = new MarkdownReportRenderer()
+                .render(new ReportModel(RUN_INFO, List.of(mismatch)));
+
+        // 表头与取值口径一致：这一列是全量差异行数
+        assertTrue(md.contains("| 表 | 状态 | 源行数 | 目标行数 | 不一致块 | 差异行数 |"), md);
+        // 明细表在表级汇总之后；每个列级差异占一行，单侧独有的行列留空
+        assertTrue(md.contains("## orders 差异明细（共 3 行）\n\n"
+                + "| 类型 | 主键 | 列 | 源值 | 目标值 |\n"
+                + "|---|---|---|---|---|\n"
+                + "| MISMATCH | 42 | amount | 100.5 | 99.5 |\n"
+                + "| MISMATCH | 42 | status | ACTIVE | INACTIVE |\n"
+                + "| ONLY_SOURCE | 43 | | | |\n"
+                + "| ONLY_TARGET | 44 | | | |\n"), md);
+        assertFalse(md.contains("明细已截断"), md);
+    }
+
+    @Test
+    void rendersTruncationHintAfterDetailTable() {
+        RowDiff detail = new RowDiff(DiffType.MISMATCH, "42", List.of(new ColumnDiff("amount", "100.5", "99.5")));
+        TableReport truncated = new TableReport("orders", TableStatus.MISMATCH,
+                5000, 5000, 2, 2500, null, Collections.nCopies(1000, detail), true);
+
+        String md = new MarkdownReportRenderer()
+                .render(new ReportModel(RUN_INFO, List.of(truncated)));
+
+        assertTrue(md.contains("## orders 差异明细（前 1000 行）\n"), md);
+        assertTrue(md.contains("| MISMATCH | 42 | amount | 100.5 | 99.5 |\n"
+                + "\n（明细已截断，完整差异行数统计见上表）\n"), md);
+    }
+
+    @Test
+    void tableWithoutDiffRowsHasNoDetailSection() {
+        TableReport consistent = new TableReport("orders", TableStatus.CONSISTENT,
+                5000, 5000, 0, 0, null, List.of(), false);
+        TableReport failed = new TableReport("broken", TableStatus.FAILED,
+                -1, -1, -1, 0, "连接超时", List.of(), false);
+
+        String md = new MarkdownReportRenderer()
+                .render(new ReportModel(RUN_INFO, List.of(consistent, failed)));
+
+        assertFalse(md.contains("差异明细"), md);
     }
 }

@@ -15,6 +15,8 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.sql.Connection;
 import java.sql.DriverManager;
+import java.sql.ResultSet;
+import java.sql.Statement;
 import java.util.function.IntSupplier;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -72,6 +74,18 @@ class CliEndToEndIT {
         assertEquals(1, exit);
         String md = Files.readString(outDir.resolve("report.md"));
         assertTrue(md.contains("| " + table + " | 不一致 | 5000 | 5000 |"), md);
+        // L3 行级明细：造数器每个被篡改的行同时改 customer/amount/status/created_at 四列，报告里对应 4 行 MISMATCH
+        long mutated = countMutated(TARGET, table);
+        assertTrue(mutated > 0, "注入率 1% 下目标端应有被篡改的行");
+        assertEquals(mutated * 4, countLines(md, "| MISMATCH | "), "报告中的列级明细行数：" + md);
+        // 「差异行数」是全量差异行数：等于目标端实际被篡改的行数（5000 行 = 1 个分块）
+        assertTrue(md.contains("| " + table + " | 不一致 | 5000 | 5000 | 1 | " + mutated + " |"), md);
+        // 列级明细定位到具体的列和两端的值（取主键最小的被篡改行）
+        long id = queryLong(TARGET, "SELECT MIN(id) FROM " + table + " WHERE customer LIKE 'mutated-%'");
+        assertTrue(hasLine(md, "| MISMATCH | " + id + " | customer | customer-[0-9]+ | mutated-0 |"), md);
+        assertTrue(hasLine(md, "| MISMATCH | " + id + " | status | (ACTIVE|INACTIVE) | corrupted0 |"), md);
+        assertTrue(hasLine(md, "| MISMATCH | " + id + " | amount | [0-9]+(\\.[0-9]+)? | [0-9]+(\\.[0-9]+)? |"), md);
+        assertTrue(hasLine(md, "| MISMATCH | " + id + " | created_at | [^|]+ | [^|]+ |"), md);
     }
 
     @Test
@@ -107,6 +121,30 @@ class CliEndToEndIT {
                 "-t", table,
                 "--out", outDir.toString()
         };
+    }
+
+    /** 目标端被篡改的行数（篡改行的 customer/status 带固定前缀，与基值不重叠）。 */
+    private static long countMutated(MySQLContainer<?> container, String table) throws Exception {
+        return queryLong(container, "SELECT COUNT(*) FROM " + table
+                + " WHERE customer LIKE 'mutated-%' OR status LIKE 'corrupted%'");
+    }
+
+    private static long queryLong(MySQLContainer<?> container, String sql) throws Exception {
+        try (Connection conn = DriverManager.getConnection(
+                container.getJdbcUrl(), container.getUsername(), container.getPassword());
+             Statement st = conn.createStatement(); ResultSet rs = st.executeQuery(sql)) {
+            rs.next();
+            return rs.getLong(1);
+        }
+    }
+
+    /** 报告中以 prefix 开头的行数（明细表每个列级差异占一行）。 */
+    private static long countLines(String md, String prefix) {
+        return md.lines().filter(l -> l.startsWith(prefix)).count();
+    }
+
+    private static boolean hasLine(String md, String regex) {
+        return md.lines().anyMatch(l -> l.matches(regex));
     }
 
     private static void seed(MySQLContainer<?> container, String table, double diffRate) throws Exception {

@@ -2,6 +2,8 @@ package io.github.brucekp.rowdiff.engine;
 
 import io.github.brucekp.rowdiff.demo.DemoDataGenerator;
 import io.github.brucekp.rowdiff.dialect.Dialects;
+import io.github.brucekp.rowdiff.model.DiffType;
+import io.github.brucekp.rowdiff.model.NormalizeOptions;
 import org.junit.jupiter.api.Test;
 import org.testcontainers.containers.MySQLContainer;
 import org.testcontainers.junit.jupiter.Container;
@@ -18,9 +20,10 @@ import static io.github.brucekp.rowdiff.engine.Support.CompareOptions;
 import static io.github.brucekp.rowdiff.engine.Support.TableResult;
 import static io.github.brucekp.rowdiff.engine.Support.TableStatus;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-/** L1 行数 + L2 keyset 分块哈希闭环：双 MySQL 容器，同种子造数、按注入率制造差异。 */
+/** L1 行数 + L2 keyset 分块哈希 + L3 行级明细闭环：双 MySQL 容器，同种子造数、按注入率制造差异。 */
 @Testcontainers
 class TableComparatorIT {
 
@@ -44,7 +47,7 @@ class TableComparatorIT {
     @Test
     void identicalTablesReportConsistent() throws Exception {
         CountingSink sink = new CountingSink();
-        TableResult result = runCompare(0.0, sink);
+        TableResult result = runCompare(0.0, sink, CompareOptions.DEFAULT);
         assertEquals(TABLE, result.table());
         assertEquals(TableStatus.CONSISTENT, result.status());
         assertEquals(ROWS, result.sourceRows());
@@ -53,12 +56,16 @@ class TableComparatorIT {
         // L2 必须真实执行：10k 行 / 5000 行每块 = 2 块（防"空对空"空转假绿）
         assertEquals(ROWS / 5000, sink.chunks());
         assertTrue(result.elapsedMillis() >= 0);
+        // 一致表没有差异行，也就没有明细
+        assertEquals(0, result.totalDiffRows());
+        assertTrue(result.details().isEmpty());
+        assertFalse(result.detailsTruncated());
     }
 
     @Test
     void injectedDiffReportsMismatch() throws Exception {
         CountingSink sink = new CountingSink();
-        TableResult result = runCompare(DIFF_RATE, sink);
+        TableResult result = runCompare(DIFF_RATE, sink, CompareOptions.DEFAULT);
         assertEquals(TABLE, result.table());
         assertEquals(TableStatus.MISMATCH, result.status());
         assertEquals(ROWS, result.sourceRows());
@@ -70,10 +77,28 @@ class TableComparatorIT {
         long expected = Math.round(ROWS * DIFF_RATE);
         assertTrue(mutated >= expected / 2 && mutated <= expected * 3,
                 "差异行数应≈rows*rate=" + expected + "，实际 " + mutated);
+        // L3：差异行数是全量（等于目标端实际被篡改的行数），默认上限 1000 未触及时全部进明细
+        assertEquals(mutated, result.totalDiffRows());
+        assertEquals(mutated, result.details().size());
+        assertFalse(result.detailsTruncated());
+        assertTrue(result.details().stream().allMatch(d -> d.type() == DiffType.MISMATCH),
+                "两端主键集合相同，差异应全部是 MISMATCH：" + result.details());
     }
 
-    /** 两端同种子造数（目标端按 diffRate 注入差异），加载源端规格后跑 L1+L2。 */
-    private TableResult runCompare(double diffRate, ProgressSink sink) throws Exception {
+    /** 明细按 maxDetail 封顶并标记截断；差异行数不受上限影响，仍是全量。 */
+    @Test
+    void detailsCappedAtMaxDetailWhileDiffRowCountStaysFull() throws Exception {
+        TableResult result = runCompare(DIFF_RATE, new CountingSink(),
+                new CompareOptions(5000, 5, NormalizeOptions.DEFAULT));
+
+        assertEquals(TableStatus.MISMATCH, result.status());
+        assertEquals(5, result.details().size());
+        assertTrue(result.detailsTruncated());
+        assertEquals(countMutated(MYSQL2), result.totalDiffRows());
+    }
+
+    /** 两端同种子造数（目标端按 diffRate 注入差异），加载源端规格后跑 L1+L2+L3。 */
+    private TableResult runCompare(double diffRate, ProgressSink sink, CompareOptions opts) throws Exception {
         try (Connection source = conn(MYSQL); Connection target = conn(MYSQL2)) {
             DemoDataGenerator.seed(source, TABLE, ROWS, 0.0);
             DemoDataGenerator.seed(target, TABLE, ROWS, diffRate);
@@ -83,7 +108,7 @@ class TableComparatorIT {
             return new TableComparator(5000)
                     .compare(spec, Dialects.of(MYSQL.getJdbcUrl()), source,
                             Dialects.of(MYSQL2.getJdbcUrl()), target,
-                            CompareOptions.DEFAULT, sink, null);
+                            opts, sink, null);
         }
     }
 

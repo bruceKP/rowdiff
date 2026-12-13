@@ -4,6 +4,7 @@ import io.github.brucekp.rowdiff.core.ChunkHasher;
 import io.github.brucekp.rowdiff.core.RowHasher;
 import io.github.brucekp.rowdiff.dialect.Dialect;
 import io.github.brucekp.rowdiff.model.NormalizeOptions;
+import io.github.brucekp.rowdiff.model.RowDiff;
 import io.github.brucekp.rowdiff.model.TableSpec;
 
 import java.sql.Connection;
@@ -21,14 +22,16 @@ import static io.github.brucekp.rowdiff.engine.Support.TableResult;
 import static io.github.brucekp.rowdiff.engine.Support.TableStatus;
 
 /**
- * L1 行数 + L2 keyset 分块哈希（spec §6.1）。L3 明细由 Task 7 接入。失败隔离到本表（§6.5）。
+ * L1 行数 + L2 keyset 分块哈希 + L3 差异块行级归并（spec §6.1）。失败隔离到本表（§6.5）。
  * keyset 起点两侧共用源端 lastPk 推进（WHERE pk &gt; ?，边界行不入下一块）。
+ * L3 只在块摘要不一致时触发：差异行数全量累计，明细列表按 {@code maxDetail} 封顶（spec §7）。
  */
 public final class TableComparator {
 
     private final int chunkSize;
     private final RowHasher rowHasher = new RowHasher();
     private final ChunkHasher chunkHasher = new ChunkHasher();
+    private final RowDiffer rowDiffer = new RowDiffer();
 
     public TableComparator(int chunkSize) {
         this.chunkSize = chunkSize;
@@ -44,6 +47,9 @@ public final class TableComparator {
             long targetRows = count(target, targetDialect, spec.name());
             long chunks = 0;
             long mismatched = 0;
+            long totalDiffRows = 0;
+            List<RowDiff> details = new ArrayList<>();
+            boolean detailsTruncated = false;
             Object lastPk = null;
             while (true) {
                 List<RowData> src = fetchPage(source, sourceDialect, spec, lastPk, connLimit);
@@ -54,6 +60,15 @@ public final class TableComparator {
                 chunks++;
                 if (!srcDigest.equals(tgtDigest)) {
                     mismatched++;
+                    for (RowDiff diff : rowDiffer.diff(spec, src, tgt, opts.normalize())) {
+                        totalDiffRows++;
+                        // 截断只影响展示：装不下的明细丢弃并打标记，差异行数照常累计
+                        if (details.size() < opts.maxDetail()) {
+                            details.add(diff);
+                        } else {
+                            detailsTruncated = true;
+                        }
+                    }
                 }
                 lastPk = src.get(src.size() - 1).pk();
                 sink.chunkDone(spec.name(), chunks);
@@ -61,7 +76,7 @@ public final class TableComparator {
             TableStatus status = (sourceRows == targetRows && mismatched == 0)
                     ? TableStatus.CONSISTENT : TableStatus.MISMATCH;
             TableResult result = new TableResult(spec.name(), status, sourceRows, targetRows, mismatched,
-                    List.of(), false, null, System.currentTimeMillis() - started, 0);
+                    List.copyOf(details), detailsTruncated, null, System.currentTimeMillis() - started, totalDiffRows);
             sink.finished(spec.name(), result);
             return result;
         } catch (SQLException e) {

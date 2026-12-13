@@ -140,12 +140,17 @@ class DmCompareIT {
         updateDm(dmUrl, "UPDATE \"" + table + "\" SET \"amount\" = \"amount\" + 0.01 WHERE \"id\" = ?", id);
         // 只改一行，就应恰好一个分块摘要不同：为 0 说明该列没进比对，大于 1 说明 keyset 翻页有行重叠
         assertEquals(1, assertMismatch(dmUrl, table), "金额列单独改动后的不一致块数");
+        // L3 跨库明细：差异定位到这一行的 amount 列
+        String md = Files.readString(outDir.resolve("report.md"));
+        assertTrue(md.contains("| MISMATCH | " + id + " | amount | "), md);
 
         // 重新造数还原后只把时间挪后 1 秒 → 判不一致，说明时间列参与了比对
         seedDm(dmUrl, table, 0.0);
         updateDm(dmUrl, "UPDATE \"" + table + "\" SET \"created_at\" = DATEADD(SECOND, 1, \"created_at\")"
                 + " WHERE \"id\" = ?", id);
         assertEquals(1, assertMismatch(dmUrl, table), "时间列单独改动后的不一致块数");
+        assertTrue(Files.readString(outDir.resolve("report.md"))
+                .contains("| MISMATCH | " + id + " | created_at | "), "时间列差异的行级明细");
     }
 
     /**
@@ -288,7 +293,7 @@ class DmCompareIT {
         return spec.columns().stream().filter(c -> c.name().equals(name)).findFirst().orElseThrow();
     }
 
-    /** 报告表级汇总某行的「不一致块」列（列序：表 | 状态 | 源行数 | 目标行数 | 不一致块 | 明细数）。 */
+    /** 报告表级汇总某行的「不一致块」列（列序：表 | 状态 | 源行数 | 目标行数 | 不一致块 | 差异行数）。 */
     private static long mismatchedChunks(String md, String table) {
         String row = md.lines().filter(l -> l.startsWith("| " + table + " |")).findFirst().orElseThrow();
         return Long.parseLong(row.split("\\|")[5].trim());
