@@ -13,6 +13,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.testcontainers.containers.MySQLContainer;
 import org.testcontainers.junit.jupiter.Container;
@@ -75,15 +76,22 @@ class DmCompareIT {
     private String dmUrl;
     private final List<String> dmTables = new ArrayList<>();
 
-    /** 两种达梦实例各跑一遍（spec §10.3）。 */
-    static Stream<String> dmInstances() {
-        return Stream.of(DM_CASE_INSENSITIVE, DM_CASE_SENSITIVE);
+    /**
+     * 两种达梦实例各跑一遍（spec §10.3）。每项带上该实例应有的大写敏感模式：
+     * 造数器给所有标识符加引号，两端列名都是小写，比对本身区分不出实例模式，
+     * 所以模式由 {@link #assertCaseSensitiveMode(String, String)} 逐用例核对。
+     */
+    static Stream<Arguments> dmInstances() {
+        return Stream.of(
+                Arguments.of(DM_CASE_INSENSITIVE, "0"),
+                Arguments.of(DM_CASE_SENSITIVE, "1"));
     }
 
     /** 场景 1：双端各造 5 万行零差异 → 退出码 0，报告标一致。 */
-    @ParameterizedTest(name = "[{index}] dm={0}")
+    @ParameterizedTest(name = "[{index}] dm={0} caseSensitive={1}")
     @MethodSource("dmInstances")
-    void identicalTablesExitZero(String dmUrl) throws Exception {
+    void identicalTablesExitZero(String dmUrl, String caseSensitive) throws Exception {
+        assertCaseSensitiveMode(dmUrl, caseSensitive);
         String table = "orders_dm_zero";
         seedMysql(table, 0.0);
         seedDm(dmUrl, table, 0.0);
@@ -98,9 +106,10 @@ class DmCompareIT {
     }
 
     /** 场景 2：达梦侧注入 0.1% 差异 → 退出码 1，报告标不一致。 */
-    @ParameterizedTest(name = "[{index}] dm={0}")
+    @ParameterizedTest(name = "[{index}] dm={0} caseSensitive={1}")
     @MethodSource("dmInstances")
-    void injectedDiffExitsOneAndReportShowsMismatch(String dmUrl) throws Exception {
+    void injectedDiffExitsOneAndReportShowsMismatch(String dmUrl, String caseSensitive) throws Exception {
+        assertCaseSensitiveMode(dmUrl, caseSensitive);
         String table = "orders_dm_diff";
         seedMysql(table, 0.0);
         seedDm(dmUrl, table, DIFF_RATE);
@@ -116,9 +125,10 @@ class DmCompareIT {
     }
 
     /** 场景 3：金额 DECIMAL 与时间列确实进入比对（不被跳过），且跨库取值规范化结果一致。 */
-    @ParameterizedTest(name = "[{index}] dm={0}")
+    @ParameterizedTest(name = "[{index}] dm={0} caseSensitive={1}")
     @MethodSource("dmInstances")
-    void decimalAndTimestampColumnsEnterComparison(String dmUrl) throws Exception {
+    void decimalAndTimestampColumnsEnterComparison(String dmUrl, String caseSensitive) throws Exception {
+        assertCaseSensitiveMode(dmUrl, caseSensitive);
         String table = "orders_dm_types";
         seedMysql(table, 0.0);
         seedDm(dmUrl, table, 0.0);
@@ -229,6 +239,20 @@ class DmCompareIT {
 
     private static Connection dmConnection(String url) throws SQLException {
         return DriverManager.getConnection(url, DM_USER, DM_PASS);
+    }
+
+    /**
+     * 核对达梦实例的大写敏感模式与预期一致：系统函数 CASE_SENSITIVE() 返回 "0"（不敏感）或 "1"（敏感）。
+     * 实例若被重建成另一种模式，后面的用例照样会通过，所以每个用例开头先做这道检查。
+     */
+    private static void assertCaseSensitiveMode(String dmUrl, String expected) throws SQLException {
+        String actual;
+        try (Connection conn = dmConnection(dmUrl); Statement st = conn.createStatement();
+             ResultSet rs = st.executeQuery("SELECT CASE_SENSITIVE()")) {
+            rs.next();
+            actual = rs.getString(1).trim();
+        }
+        assertEquals(expected, actual, "达梦实例 " + dmUrl + " 的大写敏感模式与预期不符");
     }
 
     /** 在达梦侧按主键改一行，并断言恰好改动这一行（防止改动落空让后续断言失真）。 */
