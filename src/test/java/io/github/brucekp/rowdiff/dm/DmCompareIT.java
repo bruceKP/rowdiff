@@ -154,6 +154,34 @@ class DmCompareIT {
     }
 
     /**
+     * 场景 4：达梦侧缺一行，并在末尾多出一行（两端主键集合不同）。
+     * 达梦一侧要按源端每一块的主键范围取数（带上限的 SQL），源端取完后还要把剩下的行取完。
+     * 差异应恰好是这两行；不一致块是缺行所在的块加上尾部的一块。
+     */
+    @ParameterizedTest(name = "[{index}] dm={0} caseSensitive={1}")
+    @MethodSource("dmInstances")
+    void missingAndExtraRowsOnDamengAreReportedExactly(String dmUrl, String caseSensitive) throws Exception {
+        assertCaseSensitiveMode(dmUrl, caseSensitive);
+        String table = "orders_dm_gap";
+        seedMysql(table, 0.0);
+        seedDm(dmUrl, table, 0.0);
+        long missing = ROWS / 2;
+        try (Connection conn = dmConnection(dmUrl); Statement st = conn.createStatement()) {
+            assertEquals(1, st.executeUpdate("DELETE FROM \"" + table + "\" WHERE \"id\" = " + missing),
+                    "应恰好删除一行");
+            st.executeUpdate("INSERT INTO \"" + table + "\" VALUES (" + (ROWS + 1)
+                    + ", 'dm-extra', 1.00, 'EXTRA', CURRENT_TIMESTAMP)");
+        }
+
+        assertEquals(2, assertMismatch(dmUrl, table), "不一致块数：缺行所在的块，加上尾部多出的一块");
+        String md = Files.readString(outDir.resolve("report.md"));
+        // 删一行、加一行，两端行数相等；差异行数是 2
+        assertTrue(md.contains("| " + table + " | 不一致 | " + ROWS + " | " + ROWS + " | 2 | 2 |"), md);
+        assertTrue(md.contains("| ONLY_SOURCE | " + missing + " | | | |\n"), md);
+        assertTrue(md.contains("| ONLY_TARGET | " + (ROWS + 1) + " | | | |\n"), md);
+    }
+
+    /**
      * 比对规格取源端（MySQL）元数据，达梦一侧按同一份 sqlType 规范化。
      * 断言金额=DECIMAL、时间=TIMESTAMP 且都不是 LOB；两端首行逐列规范化结果相同（即达梦取回类型被正确路由）。
      */

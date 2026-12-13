@@ -42,6 +42,15 @@ class DmDialectTest {
     }
 
     @Test
+    void boundedSqlUsesDoubleQuotesAndBothBounds() {
+        // 沿用 MySQL 方言的实现，只换成双引号引用
+        assertEquals("SELECT \"id\",\"customer\" FROM \"orders\" WHERE \"id\" > ? AND \"id\" <= ? ORDER BY \"id\" ASC LIMIT 5000",
+                dialect.boundedPageSql(orders(), 5000, true));
+        assertEquals("SELECT \"id\",\"customer\" FROM \"orders\" WHERE \"id\" <= ? ORDER BY \"id\" ASC LIMIT 5000",
+                dialect.boundedPageSql(orders(), 5000, false));
+    }
+
+    @Test
     void countSql() {
         assertEquals("SELECT COUNT(*) FROM \"orders\"", dialect.countSql("orders"));
     }

@@ -43,8 +43,10 @@ class MarkdownReportRendererTest {
         assertTrue(md.contains("jdbc:mysql://src:3306/demo"), md);
         assertTrue(md.contains("jdbc:mysql://tgt:3306/demo"), md);
         assertTrue(md.contains("| orders | 一致 | 5000 | 5000 | 0 | 0 |"), md);
-        // 「差异行数」展示截断前全量差异行数（250），实际明细列表只有 3 条
-        assertTrue(md.contains("| users | 不一致 | 5000 | 4999 | 2 | 250（已截断） |"), md);
+        // 「差异行数」展示截断前全量差异行数（250），实际明细列表只有 3 条。
+        // 这个数字是完整的，所以汇总行不带截断标记；截断只由明细表的标题和表尾提示来说明
+        assertTrue(md.contains("| users | 不一致 | 5000 | 4999 | 2 | 250 |"), md);
+        assertFalse(md.contains("（已截断）"), md);
         assertTrue(md.contains("共 2 表，一致 1 表。"), md);
     }
 
@@ -114,6 +116,25 @@ class MarkdownReportRendererTest {
         assertTrue(md.contains("## orders 差异明细（前 1000 行）\n"), md);
         assertTrue(md.contains("| MISMATCH | 42 | amount | 100.5 | 99.5 |\n"
                 + "\n（明细已截断，完整差异行数统计见上表）\n"), md);
+        // 明细被截断时，汇总行的差异行数仍是完整的数字，不带后缀
+        assertTrue(md.contains("| orders | 不一致 | 5000 | 5000 | 2 | 2500 |"), md);
+    }
+
+    @Test
+    void detailCellsEscapePipeBackslashAndLineBreak() {
+        // 主键、列名、两端的值都来自数据：竖线会让列错位，换行会把这一行截断
+        RowDiff detail = new RowDiff(DiffType.MISMATCH, "a|b\\c\nd", List.of(
+                new ColumnDiff("col|name", "line1\r\nline2", "x\\y|z")));
+        TableReport mismatch = new TableReport("orders", TableStatus.MISMATCH,
+                1, 1, 1, 1, null, List.of(detail), false);
+
+        String md = new MarkdownReportRenderer()
+                .render(new ReportModel(RUN_INFO, List.of(mismatch)));
+
+        // 反斜杠和竖线前加反斜杠，换行换成字面量 \n
+        assertTrue(md.contains("| MISMATCH | a\\|b\\\\c\\nd | col\\|name | line1\\nline2 | x\\\\y\\|z |\n"), md);
+        // 一条明细在报告里仍然只占一行
+        assertEquals(1, md.lines().filter(l -> l.startsWith("| MISMATCH | ")).count());
     }
 
     @Test

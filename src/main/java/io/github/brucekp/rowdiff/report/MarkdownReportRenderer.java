@@ -22,14 +22,14 @@ public final class MarkdownReportRenderer {
                 .append(" / 目标库：").append(info.targetUrl()).append('\n');
         out.append("- 耗时：").append(info.elapsedMillis()).append(" ms / 分块大小：")
                 .append(info.chunkSize()).append("\n\n");
-        // 「差异行数」是截断前的全量差异行数（spec §7 统计数字始终全量），不是明细条数
+        // 「差异行数」是截断前的全量差异行数（spec §7 统计数字始终全量），所以这一格不带截断标记；
+        // 明细被截断时，由明细表的标题和表尾提示来说明
         out.append("| 表 | 状态 | 源行数 | 目标行数 | 不一致块 | 差异行数 |\n");
         out.append("|---|---|---|---|---|---|\n");
         for (TableReport t : report.tables()) {
             out.append("| ").append(t.table()).append(" | ").append(statusText(t)).append(" | ")
                     .append(t.sourceRows()).append(" | ").append(t.targetRows()).append(" | ")
-                    .append(t.mismatchedChunks()).append(" | ").append(t.detailsCount())
-                    .append(t.detailsTruncated() ? "（已截断）" : "").append(" |\n");
+                    .append(t.mismatchedChunks()).append(" | ").append(t.detailsCount()).append(" |\n");
         }
         long ok = report.tables().stream()
                 .filter(t -> t.status() == TableStatus.CONSISTENT).count();
@@ -51,19 +51,33 @@ public final class MarkdownReportRenderer {
         out.append("| 类型 | 主键 | 列 | 源值 | 目标值 |\n");
         out.append("|---|---|---|---|---|\n");
         for (RowDiff d : t.details()) {
+            String type = cell(d.type().name());
+            String pk = cell(d.pkDisplay());
             if (d.columns().isEmpty()) {
-                out.append("| ").append(d.type()).append(" | ").append(d.pkDisplay()).append(" | | | |\n");
+                out.append("| ").append(type).append(" | ").append(pk).append(" | | | |\n");
                 continue;
             }
             for (ColumnDiff c : d.columns()) {
-                out.append("| ").append(d.type()).append(" | ").append(d.pkDisplay()).append(" | ")
-                        .append(c.column()).append(" | ").append(c.sourceDisplay()).append(" | ")
-                        .append(c.targetDisplay()).append(" |\n");
+                out.append("| ").append(type).append(" | ").append(pk).append(" | ")
+                        .append(cell(c.column())).append(" | ").append(cell(c.sourceDisplay())).append(" | ")
+                        .append(cell(c.targetDisplay())).append(" |\n");
             }
         }
         if (t.detailsTruncated()) {
             out.append("\n（明细已截断，完整差异行数统计见上表）\n");
         }
+    }
+
+    /**
+     * 表格单元格转义。主键、列名和两端的值都来自数据：竖线会让列错位，换行会把这一行截断。
+     * 做法是反斜杠和竖线前加反斜杠，换行（含 \r\n 和 \r）换成字面量 \n。
+     */
+    private static String cell(String value) {
+        return value.replace("\\", "\\\\")
+                .replace("|", "\\|")
+                .replace("\r\n", "\\n")
+                .replace("\r", "\\n")
+                .replace("\n", "\\n");
     }
 
     private static String statusText(TableReport t) {

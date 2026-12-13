@@ -42,6 +42,20 @@ class MysqlDialectTest {
     }
 
     @Test
+    void boundedSqlWithLowerBoundHasLowerAndUpperBound() {
+        // 后面的块：主键大于下限且不大于上限，两个参数依次是下限、上限
+        String sql = dialect.boundedPageSql(orders(), 5000, true);
+        assertEquals("SELECT `id`,`customer` FROM `orders` WHERE `id` > ? AND `id` <= ? ORDER BY `id` ASC LIMIT 5000", sql);
+    }
+
+    @Test
+    void boundedSqlWithoutLowerBoundHasOnlyUpperBound() {
+        // 第一块没有下限（不能绑定 NULL），只有上限
+        String sql = dialect.boundedPageSql(orders(), 5000, false);
+        assertEquals("SELECT `id`,`customer` FROM `orders` WHERE `id` <= ? ORDER BY `id` ASC LIMIT 5000", sql);
+    }
+
+    @Test
     void countSql() {
         assertEquals("SELECT COUNT(*) FROM `orders`", dialect.countSql("orders"));
     }

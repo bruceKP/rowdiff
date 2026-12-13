@@ -23,7 +23,9 @@ import static io.github.brucekp.rowdiff.engine.Support.TableStatus;
 
 /**
  * L1 行数 + L2 keyset 分块哈希 + L3 差异块行级归并（spec §6.1）。失败隔离到本表（§6.5）。
- * keyset 起点两侧共用源端 lastPk 推进（WHERE pk &gt; ?，边界行不入下一块）。
+ * 源端按 keyset 取数（WHERE pk &gt; ?，边界行不入下一块），起点是上一块源端的末主键。
+ * 目标端按源端这一块的主键范围取数（上一块的末主键，本块源端的末主键]，两端因此覆盖同一批主键；
+ * 源端取完后，目标端剩下的行全部记为仅目标端有。
  * L3 只在块摘要不一致时触发：差异行数全量累计，明细列表按 {@code maxDetail} 封顶（spec §7）。
  */
 public final class TableComparator {
@@ -54,23 +56,29 @@ public final class TableComparator {
             while (true) {
                 List<RowData> src = fetchPage(source, sourceDialect, spec, lastPk, connLimit);
                 if (src.isEmpty()) break;
-                List<RowData> tgt = fetchPage(target, targetDialect, spec, lastPk, connLimit);
-                String srcDigest = digest(spec, src, opts.normalize());
-                String tgtDigest = digest(spec, tgt, opts.normalize());
+                // 两端的块要覆盖同一个主键范围：目标端取 (上一块的末主键, 本块源端的末主键] 内的全部行，
+                // 否则两端各取固定行数只对齐了起点，单侧独有的行会让后面的行错位
+                Object upperPk = src.get(src.size() - 1).pk();
+                List<RowData> tgt = fetchTargetRange(target, targetDialect, spec, lastPk, upperPk, connLimit);
                 chunks++;
-                if (!srcDigest.equals(tgtDigest)) {
+                if (!digest(spec, src, opts.normalize()).equals(digest(spec, tgt, opts.normalize()))) {
                     mismatched++;
-                    for (RowDiff diff : rowDiffer.diff(spec, src, tgt, opts.normalize())) {
-                        totalDiffRows++;
-                        // 截断只影响展示：装不下的明细丢弃并打标记，差异行数照常累计
-                        if (details.size() < opts.maxDetail()) {
-                            details.add(diff);
-                        } else {
-                            detailsTruncated = true;
-                        }
-                    }
+                    // 截断只影响展示：差异行数全量累计，装不下的明细丢弃并打标记
+                    List<RowDiff> chunkDiffs = rowDiffer.diff(spec, src, tgt, opts.normalize());
+                    totalDiffRows += chunkDiffs.size();
+                    detailsTruncated |= retain(details, chunkDiffs, opts.maxDetail());
                 }
-                lastPk = src.get(src.size() - 1).pk();
+                lastPk = upperPk;
+                sink.chunkDone(spec.name(), chunks);
+            }
+            // 源端已取完：主键比源端最大主键还大的目标端行不属于任何一块，分页取完，全部是仅目标端有
+            List<RowDiff> tailDiffs = drainTargetTail(target, targetDialect, spec, lastPk, opts.normalize(), connLimit);
+            if (!tailDiffs.isEmpty()) {
+                // 按裁定计入不一致块：否则会出现状态是不一致、不一致块却是 0 的报告
+                chunks++;
+                mismatched++;
+                totalDiffRows += tailDiffs.size();
+                detailsTruncated |= retain(details, tailDiffs, opts.maxDetail());
                 sink.chunkDone(spec.name(), chunks);
             }
             TableStatus status = (sourceRows == targetRows && mismatched == 0)
@@ -105,8 +113,61 @@ public final class TableComparator {
         }
     }
 
+    /** 明细按 maxDetail 封顶：装得下的才保留，返回是否有明细被丢弃（差异行数由调用方全量累计）。 */
+    private static boolean retain(List<RowDiff> details, List<RowDiff> diffs, int maxDetail) {
+        boolean dropped = false;
+        for (RowDiff diff : diffs) {
+            if (details.size() < maxDetail) {
+                details.add(diff);
+            } else {
+                dropped = true;
+            }
+        }
+        return dropped;
+    }
+
     /**
-     * 拉一个 keyset 页。显式列清单与分页 SQL 由方言 SPI 生成（不用 *）；
+     * 源端取完后，把目标端主键大于 lowerPk 的行分页取完，全部作为仅目标端有返回。
+     * lowerPk 为空表示源表没有行，此时取目标端的全部行。分页沿用 {@link #fetchPage} 的 keyset 路径。
+     */
+    private List<RowDiff> drainTargetTail(Connection c, Dialect d, TableSpec spec, Object lowerPk,
+                                          NormalizeOptions opts, Semaphore connLimit) throws SQLException {
+        List<RowDiff> diffs = new ArrayList<>();
+        Object cursor = lowerPk;
+        while (true) {
+            List<RowData> page = fetchPage(c, d, spec, cursor, connLimit);
+            // 源端已经没有行了：这一页的每一行都配不上，即仅目标端有
+            diffs.addAll(rowDiffer.diff(spec, List.of(), page, opts));
+            if (page.size() < chunkSize) {
+                return diffs;
+            }
+            cursor = page.get(page.size() - 1).pk();
+        }
+    }
+
+    /**
+     * 目标端按源端这一块的主键范围取数：(lowerPk, upperPk] 内的全部行，lowerPk 为空表示没有下限。
+     * 取满一页说明范围内可能还有行，以本页末主键为新的下限接着取，直到取到不满的一页。
+     */
+    private List<RowData> fetchTargetRange(Connection c, Dialect d, TableSpec spec,
+                                           Object lowerPk, Object upperPk, Semaphore connLimit) throws SQLException {
+        List<RowData> rows = new ArrayList<>();
+        Object lower = lowerPk;
+        while (true) {
+            // 第一块的第一页没有下限（不能绑定 NULL）；翻页后下限是上一页的末主键
+            boolean hasLower = lower != null;
+            List<RowData> page = readPage(c, d.boundedPageSql(spec, chunkSize, hasLower),
+                    hasLower ? new Object[]{lower, upperPk} : new Object[]{upperPk}, spec, connLimit);
+            rows.addAll(page);
+            if (page.size() < chunkSize) {
+                return rows;
+            }
+            lower = page.get(page.size() - 1).pk();
+        }
+    }
+
+    /**
+     * 拉一个 keyset 页（不带上限）。显式列清单与分页 SQL 由方言 SPI 生成（不用 *）；
      * values 按 spec.columns() 顺序 rs.getObject(i+1)，主键值取 rs.getObject(pkIndex+1)。
      * 首页无起点走 {@link Dialect#firstPageSql}（不能绑定 NULL：`pk &gt; NULL` 三值逻辑恒为 UNKNOWN），
      * 后续页绑定 lastPk 走 {@link Dialect#keysetPageSql}。
@@ -115,6 +176,14 @@ public final class TableComparator {
      */
     List<RowData> fetchPage(Connection c, Dialect d, TableSpec spec,
                             Object lastPk, Semaphore connLimit) throws SQLException {
+        return lastPk == null
+                ? readPage(c, d.firstPageSql(spec, chunkSize), new Object[0], spec, connLimit)
+                : readPage(c, d.keysetPageSql(spec, chunkSize), new Object[]{lastPk}, spec, connLimit);
+    }
+
+    /** 执行一条分页 SQL（按位置绑定参数）并读出全列值；连接许可只在这一次查询期间持有。 */
+    private List<RowData> readPage(Connection c, String sql, Object[] params, TableSpec spec,
+                                   Semaphore connLimit) throws SQLException {
         List<RowData> rows = new ArrayList<>();
         if (connLimit != null) {
             try {
@@ -125,11 +194,9 @@ public final class TableComparator {
             }
         }
         try {
-            String sql = lastPk == null ? d.firstPageSql(spec, chunkSize)
-                    : d.keysetPageSql(spec, chunkSize);
             try (PreparedStatement ps = c.prepareStatement(sql)) {
-                if (lastPk != null) {
-                    ps.setObject(1, lastPk);
+                for (int i = 0; i < params.length; i++) {
+                    ps.setObject(i + 1, params[i]);
                 }
                 try (ResultSet rs = ps.executeQuery()) {
                     int n = spec.columns().size();

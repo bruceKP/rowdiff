@@ -11,6 +11,6 @@ public final class DmDialect extends MysqlDialect {
         return "\"" + identifier.replace("\"", "\"\"") + "\"";
     }
 
-    // 分页/count 沿用 MySQL 的 LIMIT n 写法：已在 DM8 8.1.2.114 的两种大小写实例（CASE_SENSITIVE=0/1）
-    // 实测通过，无需分叉为 TOP n / OFFSET-FETCH（DmCompareIT 守护）。
+    // 分页/count 沿用 MySQL 的 LIMIT n 写法（含带上限的 boundedPageSql）：已在 DM8 8.1.2.114 的两种大小写实例
+    // （CASE_SENSITIVE=0/1）实测通过，无需分叉为 TOP n / OFFSET-FETCH（DmCompareIT 守护）。
 }

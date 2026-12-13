@@ -22,4 +22,11 @@ public interface Dialect {
      * 首页不能走 keyset 绑定 NULL——`pk &gt; NULL` 在三值逻辑下恒为 UNKNOWN，会取回空页。
      */
     String firstPageSql(TableSpec table, int chunkSize);
+
+    /**
+     * 带上限的分页 SQL：目标端按源端这一块的主键范围取数，只取主键不大于上限的行。
+     * withLowerBound 为 true 时是「主键大于下限且不大于上限」，两个参数依次为下限、上限（第一块之后的块用）；
+     * 为 false 时只有上限，一个参数（第一块用：没有下限，同样不能绑定 NULL）。
+     */
+    String boundedPageSql(TableSpec table, int chunkSize, boolean withLowerBound);
 }
