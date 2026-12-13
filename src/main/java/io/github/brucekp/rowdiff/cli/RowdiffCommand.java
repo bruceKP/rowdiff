@@ -37,6 +37,12 @@ public final class RowdiffCommand {
     @Option(names = "--max-detail", defaultValue = "1000", description = "每表最多保留的差异明细行数")
     public int maxDetail;
 
+    @Option(names = "--parallel", defaultValue = "4", description = "同时比对的表数（每张表使用各自的数据库连接）")
+    public int parallel;
+
+    @Option(names = "--max-connections", defaultValue = "8", description = "同时执行的数据库查询数上限")
+    public int maxConnections;
+
     @Option(names = "--out", defaultValue = "./rowdiff-report", description = "报告输出目录")
     public String outDir;
 }

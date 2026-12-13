@@ -1,8 +1,13 @@
 package io.github.brucekp.rowdiff.engine;
 
+import io.github.brucekp.rowdiff.model.ColumnSpec;
 import io.github.brucekp.rowdiff.model.NormalizeOptions;
 import io.github.brucekp.rowdiff.model.RowDiff;
+import io.github.brucekp.rowdiff.model.TableSpec;
 
+import java.sql.Connection;
+import java.sql.DriverManager;
+import java.util.ArrayList;
 import java.util.List;
 
 /** 引擎层公共小类型（文件聚集，避免一记录一文件，ponytail）。 */
@@ -13,19 +18,122 @@ public final class Support {
     /** 一个分块页内的一行：主键值 + 按 spec.columns() 顺序的全列值（含主键列）。 */
     public record RowData(Object pk, List<Object> values) {}
 
-    public enum TableStatus { CONSISTENT, MISMATCH, MISSING_TABLE, FAILED }
+    public enum TableStatus {
+        CONSISTENT("一致"), MISMATCH("不一致"), MISSING_TABLE("表缺失"), FAILED("失败");
 
-    public record CompareOptions(int chunkSize, int maxDetail, NormalizeOptions normalize) {
-        public static final CompareOptions DEFAULT = new CompareOptions(5000, 1000, NormalizeOptions.DEFAULT);
+        private final String label;
+
+        TableStatus(String label) {
+            this.label = label;
+        }
+
+        /** 控制台用的中文状态名。 */
+        public String label() {
+            return label;
+        }
     }
 
     /**
-     * 单表比对结果（10 组件终版）。
-     * totalDiffRows 为截断前全量差异行数（spec §7 统计数字始终全量），T5 阶段 L3 未接入恒为 0，T7 填真值；
-     * details/detailsTruncated 由 T7 L3 接入，本任务恒为空列表/false。
+     * 比对选项。maxDetail 为每表最多保留的差异明细行数；差异行数不受它影响，始终全量统计。
+     * 分块大小不在这里：它由 CompareEngine 的构造参数传入，全链路只有那一处。
      */
+    public record CompareOptions(int maxDetail, NormalizeOptions normalize) {
+        public static final CompareOptions DEFAULT = new CompareOptions(1000, NormalizeOptions.DEFAULT);
+    }
+
+    /** 单表比对结果（10 组件）。totalDiffRows 为截断前全量差异行数（spec §7 统计数字始终全量）。 */
     public record TableResult(String table, TableStatus status, long sourceRows, long targetRows,
                               long mismatchedChunks, List<RowDiff> details,
                               boolean detailsTruncated, String error, long elapsedMillis,
-                              long totalDiffRows) {}
+                              long totalDiffRows) {
+
+        /**
+         * 没有开始比对就出结果的表（缺表、主键列对不上）：行数与块数用 -1 占位，没有耗时，也没有明细。
+         * 调用方保证 status 是 MISSING_TABLE 或 FAILED，且 error 写明原因。
+         */
+        public static TableResult notCompared(String table, TableStatus status, String error) {
+            return new TableResult(table, status, -1, -1, -1, List.of(), false, error, 0, 0);
+        }
+
+        /** 控制台用的单行摘要：状态，加两端的行数与不一致块数；没有比对过的表写原因。 */
+        public String summary() {
+            return switch (status) {
+                case CONSISTENT, MISMATCH -> status.label() + "（源 " + sourceRows + " 行 / 目标 " + targetRows
+                        + " 行，不一致块 " + mismatchedChunks + "）";
+                default -> status.label() + "（" + error + "）";
+            };
+        }
+    }
+
+    /**
+     * 一张表在两端的比对规格。
+     * table 是请求比对时给的表名（结果与进度都用它）；source 与 target 是两端各自的规格，
+     * 表名和列名都是那一端库里实际存储的写法，各自的 SQL 由此生成。
+     * 两者的列逐位对应：规范化与差异明细里的列名一律用 source 的列定义，target 只用来生成目标端 SQL。
+     */
+    public record TablePair(String table, TableSpec source, TableSpec target) {
+
+        /**
+         * 两端各加载自己的元数据后对齐。比对的列是两端都有的列：按名称匹配，不区分大小写，顺序以源端为准
+         * （达梦大小写敏感实例上不带引号建的表，列名会存成大写，而 MySQL 一侧通常是小写）。
+         * 主键列必须在两端都能按名称找到，否则抛 IllegalStateException，消息写明是哪一端缺主键列。
+         */
+        public static TablePair align(String table, TableSpec source, TableSpec target) {
+            ColumnSpec targetPk = findColumn(target.columns(), source.pk().name());
+            boolean sourceHasTargetPk = findColumn(source.columns(), target.pk().name()) != null;
+            if (targetPk == null || !sourceHasTargetPk) {
+                List<String> missing = new ArrayList<>();
+                if (targetPk == null) {
+                    missing.add("目标端缺主键列 " + source.pk().name());
+                }
+                if (!sourceHasTargetPk) {
+                    missing.add("源端缺主键列 " + target.pk().name());
+                }
+                throw new IllegalStateException("表 " + table + " 的主键列在两端对不上：" + String.join("；", missing));
+            }
+            List<ColumnSpec> sourceColumns = new ArrayList<>();
+            List<ColumnSpec> targetColumns = new ArrayList<>();
+            int pkIndex = -1;
+            for (int i = 0; i < source.columns().size(); i++) {
+                ColumnSpec sourceColumn = source.columns().get(i);
+                ColumnSpec targetColumn = findColumn(target.columns(), sourceColumn.name());
+                if (targetColumn == null) {
+                    continue;
+                }
+                if (i == source.pkIndex()) {
+                    pkIndex = sourceColumns.size();
+                }
+                sourceColumns.add(sourceColumn);
+                targetColumns.add(targetColumn);
+            }
+            return new TablePair(table,
+                    new TableSpec(source.name(), source.pk(), sourceColumns, pkIndex),
+                    new TableSpec(target.name(), targetPk, targetColumns, pkIndex));
+        }
+
+        /** 按名称找列，不区分大小写；找不到返回 null。 */
+        private static ColumnSpec findColumn(List<ColumnSpec> columns, String name) {
+            for (ColumnSpec column : columns) {
+                if (column.name().equalsIgnoreCase(name)) {
+                    return column;
+                }
+            }
+            return null;
+        }
+    }
+
+    /** 每张表比对时各自打开连接的工厂（并行比对的多张表不共用连接）。 */
+    @FunctionalInterface
+    public interface ConnectionFactory {
+        Connection open() throws Exception;
+    }
+
+    public record DriverManagerConnectionFactory(String url, String user, String pass, String driverClass)
+            implements ConnectionFactory {
+        @Override
+        public Connection open() throws Exception {
+            Class.forName(driverClass);
+            return DriverManager.getConnection(url, user, pass);
+        }
+    }
 }

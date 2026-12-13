@@ -20,6 +20,8 @@ import java.util.Map;
  * 所以两端页面覆盖同一个主键范围时，块摘要里不一致的行都会出现在结果里。
  * 未配对的两端行分别标 ONLY_SOURCE / ONLY_TARGET；调用方保证两页覆盖同一个主键范围
  * （{@link TableComparator} 让目标端按源端这一块的主键范围取数），单侧行才是真实的单侧独有行。
+ * {@link TableComparator} 取目标端数据时已经把配不上对的行（仅目标端有）逐页另行计入，
+ * 块内归并只传入能配对的目标端行；ONLY_TARGET 只会出现在源端取完后的尾部取数里。
  *
  * <p>输出顺序固定：源端差异按源端主键序，其后是仅目标端行按目标端主键序。限量由调用方负责。
  */
@@ -73,8 +75,11 @@ public final class RowDiffer {
         return value == null ? "NULL" : normalized;
     }
 
-    /** 主键配对键与展示值：走与主键列哈希相同的规范化（二进制主键为十六进制，不用 byte[] 的 toString）。 */
-    private String key(TableSpec spec, RowData r, NormalizeOptions opts) {
+    /**
+     * 主键配对键与展示值：走与主键列哈希相同的规范化（二进制主键为十六进制，不用 byte[] 的 toString）。
+     * 包内可见：TableComparator 取目标端数据时用它逐页判断哪些行能与源端的主键配对。
+     */
+    String key(TableSpec spec, RowData r, NormalizeOptions opts) {
         return normalizer.normalize(r.pk(), spec.pk(), opts);
     }
 }

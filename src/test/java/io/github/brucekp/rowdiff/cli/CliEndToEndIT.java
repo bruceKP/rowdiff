@@ -88,29 +88,137 @@ class CliEndToEndIT {
         assertTrue(hasLine(md, "| MISMATCH | " + id + " | created_at | [^|]+ | [^|]+ |"), md);
     }
 
+    /**
+     * 源侧缺表（目标侧有）：状态记为 MISSING_TABLE（不再是元数据阶段整体失败），错误信息写明缺表的是源端。
+     * 退出码沿用现有口径（任一表非 CONSISTENT 即 1），其余表照常比对并产出报告。
+     */
     @Test
-    void unknownTableExitsTwo() {
+    void missingTableOnSourceIsReportedWithTheSide() throws Exception {
+        String table = "only_target";
+        seed(TARGET, table, 0.0);
+
         int[] exit = new int[1];
-        String stderr = captureStderr(() -> exit[0] = CliMain.execute(args("no_such_table")));
-        assertEquals(2, exit[0]);
-        assertTrue(stderr.contains("no_such_table"), stderr);
+        String stdout = captureStdout(() -> exit[0] = CliMain.execute(args(table)));
+
+        assertEquals(1, exit[0]);
+        String md = Files.readString(outDir.resolve("report.md"));
+        assertTrue(md.contains("| " + table + " | 表缺失 |"), md);
+        assertTrue(stdout.contains(table + "：表缺失（源端不存在）"), stdout);
     }
 
-    /** 目标侧缺表：只在源侧建表；目标元数据加载失败应返回 2、错误点名表名、不产出报告。 */
+    /** 目标侧缺表（源侧有）：状态 MISSING_TABLE，错误信息写明缺表的是目标端。 */
     @Test
-    void targetMissingTableExitsTwo() throws Exception {
+    void missingTableOnTargetIsReportedWithTheSide() throws Exception {
         String table = "only_source";
         seed(SOURCE, table, 0.0);
+
+        int[] exit = new int[1];
+        String stdout = captureStdout(() -> exit[0] = CliMain.execute(args(table)));
+
+        assertEquals(1, exit[0]);
+        String md = Files.readString(outDir.resolve("report.md"));
+        assertTrue(md.contains("| " + table + " | 表缺失 |"), md);
+        assertTrue(stdout.contains(table + "：表缺失（目标端不存在）"), stdout);
+    }
+
+    /** 两端都没有这张表：状态 MISSING_TABLE，错误信息把两端都写上。 */
+    @Test
+    void missingTableOnBothSidesNamesBothSides() throws Exception {
+        String table = "no_such_table";
+
+        int[] exit = new int[1];
+        String stdout = captureStdout(() -> exit[0] = CliMain.execute(args(table)));
+
+        assertEquals(1, exit[0]);
+        assertTrue(stdout.contains(table + "：表缺失（源端与目标端都不存在）"), stdout);
+    }
+
+    /** 缺表不影响其余的表：同一批里另一张表照常比对，结果按请求顺序列出。 */
+    @Test
+    void missingTableDoesNotStopOtherTables() throws Exception {
+        String present = "orders_present";
+        seed(SOURCE, present, 0.0);
+        seed(TARGET, present, 0.0);
+
+        int exit = CliMain.execute(args("no_such_table", present));
+
+        String md = Files.readString(outDir.resolve("report.md"));
+        assertEquals(1, exit, md);
+        assertTrue(md.contains("| no_such_table | 表缺失 |"), md);
+        assertTrue(md.contains("| " + present + " | 一致 | 5000 | 5000 | 0 | 0 |"), md);
+        assertTrue(md.indexOf("| no_such_table | 表缺失 |") < md.indexOf("| " + present + " | 一致 |"),
+                "结果应按请求顺序排列：" + md);
+    }
+
+    /**
+     * 两端的主键列名对不上（源端主键是 id、目标端主键是 order_no，目标端也没有 id 列）：这张表比对不了，
+     * 状态 FAILED，原因写明是哪一端缺主键列；同一批里其余的表照常比对。
+     */
+    @Test
+    void primaryKeyColumnMissingOnOneSideFailsOnlyThatTable() throws Exception {
+        String table = "pk_mismatch";
+        createTable(SOURCE, table, "id BIGINT PRIMARY KEY, v VARCHAR(20)");
+        createTable(TARGET, table, "order_no BIGINT PRIMARY KEY, v VARCHAR(20)");
+        String present = "orders_present";
+        seed(SOURCE, present, 0.0);
+        seed(TARGET, present, 0.0);
+
+        int[] exit = new int[1];
+        String stdout = captureStdout(() -> exit[0] = CliMain.execute(args(table, present)));
+
+        String md = Files.readString(outDir.resolve("report.md"));
+        assertEquals(1, exit[0], md);
+        assertTrue(stdout.contains(table + "：失败（"), stdout);
+        assertTrue(stdout.contains("目标端缺主键列 id"), stdout);
+        assertTrue(stdout.contains("源端缺主键列 order_no"), stdout);
+        assertTrue(md.contains("| " + present + " | 一致 | 5000 | 5000 | 0 | 0 |"), md);
+    }
+
+    /** 表存在但没有主键：仍按原样报「无主键」（与缺表区分开），整体执行失败返回 2。 */
+    @Test
+    void tableWithoutPrimaryKeyIsNotReportedAsMissing() throws Exception {
+        String table = "no_pk";
+        createTable(table, "id BIGINT, v VARCHAR(20)");
 
         int[] exit = new int[1];
         String stderr = captureStderr(() -> exit[0] = CliMain.execute(args(table)));
 
         assertEquals(2, exit[0]);
-        assertTrue(stderr.contains(table), stderr);
-        assertFalse(Files.exists(outDir.resolve("report.md")), "元数据阶段失败不应生成报告");
+        assertTrue(stderr.contains("无主键"), stderr);
+        assertFalse(stderr.contains("不存在"), "表存在时不该报成缺表：" + stderr);
     }
 
-    private String[] args(String table) {
+    /** 表存在但主键由多列组成：报「复合主键」，不与缺表混淆。 */
+    @Test
+    void tableWithCompositePrimaryKeyIsNotReportedAsMissing() throws Exception {
+        String table = "composite_pk";
+        createTable(table, "a BIGINT, b BIGINT, v VARCHAR(20), PRIMARY KEY (a, b)");
+
+        int[] exit = new int[1];
+        String stderr = captureStderr(() -> exit[0] = CliMain.execute(args(table)));
+
+        assertEquals(2, exit[0]);
+        assertTrue(stderr.contains("复合主键"), stderr);
+    }
+
+    /** 两端各建一张同定义的表（columnDefinitions 为列定义，不含外层括号）。 */
+    private static void createTable(String table, String columnDefinitions) throws Exception {
+        createTable(SOURCE, table, columnDefinitions);
+        createTable(TARGET, table, columnDefinitions);
+    }
+
+    private static void createTable(MySQLContainer<?> container, String table, String columnDefinitions)
+            throws Exception {
+        try (Connection conn = DriverManager.getConnection(
+                container.getJdbcUrl(), container.getUsername(), container.getPassword());
+             Statement st = conn.createStatement()) {
+            st.execute("DROP TABLE IF EXISTS " + table);
+            st.execute("CREATE TABLE " + table + " (" + columnDefinitions + ")");
+        }
+    }
+
+    /** 请求比对给定的一张或多张表（按给出的顺序）。 */
+    private String[] args(String... tables) {
         return new String[]{
                 "--source-url", SOURCE.getJdbcUrl(),
                 "--source-user", SOURCE.getUsername(),
@@ -118,7 +226,7 @@ class CliEndToEndIT {
                 "--target-url", TARGET.getJdbcUrl(),
                 "--target-user", TARGET.getUsername(),
                 "--target-pass", TARGET.getPassword(),
-                "-t", table,
+                "-t", String.join(",", tables),
                 "--out", outDir.toString()
         };
     }

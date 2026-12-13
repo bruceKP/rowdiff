@@ -3,12 +3,15 @@ package io.github.brucekp.rowdiff;
 import io.github.brucekp.rowdiff.cli.RowdiffCommand;
 import io.github.brucekp.rowdiff.dialect.Dialect;
 import io.github.brucekp.rowdiff.dialect.Dialects;
+import io.github.brucekp.rowdiff.engine.CompareEngine;
+import io.github.brucekp.rowdiff.engine.ConsoleProgressSink;
 import io.github.brucekp.rowdiff.engine.MetaLoader;
-import io.github.brucekp.rowdiff.engine.ProgressSink;
 import io.github.brucekp.rowdiff.engine.Support.CompareOptions;
+import io.github.brucekp.rowdiff.engine.Support.ConnectionFactory;
+import io.github.brucekp.rowdiff.engine.Support.DriverManagerConnectionFactory;
+import io.github.brucekp.rowdiff.engine.Support.TablePair;
 import io.github.brucekp.rowdiff.engine.Support.TableResult;
 import io.github.brucekp.rowdiff.engine.Support.TableStatus;
-import io.github.brucekp.rowdiff.engine.TableComparator;
 import io.github.brucekp.rowdiff.model.NormalizeOptions;
 import io.github.brucekp.rowdiff.model.ReportModel;
 import io.github.brucekp.rowdiff.model.RunInfo;
@@ -21,15 +24,14 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.sql.Connection;
-import java.sql.DriverManager;
 import java.util.ArrayList;
-import java.util.LinkedHashSet;
+import java.util.Collections;
 import java.util.List;
-import java.util.Map;
-import java.util.Set;
+import java.util.Optional;
 
 /**
- * 入口。退出码：0=全一致 / 1=任一表非 CONSISTENT / 2=参数解析、连接、元数据或 IO 失败。
+ * 入口。退出码：0=全一致 / 1=任一表非 CONSISTENT（不一致、缺表、比对失败）/ 2=参数解析、连接、元数据或 IO 失败。
+ * 缺表按表记为 MISSING_TABLE，其余表照常比对；表存在但没有（单列）主键仍属于元数据失败，返回 2。
  * （T10 将把 FAILED/MISSING_TABLE 的口径收敛为终版。）
  */
 public final class CliMain {
@@ -68,9 +70,9 @@ public final class CliMain {
     }
 
     private static int runChecked(RowdiffCommand command) throws Exception {
-        if (command.chunkSize <= 0) {
-            throw new IllegalArgumentException("--chunk-size 必须大于 0，当前 " + command.chunkSize);
-        }
+        requirePositive(command.chunkSize, "--chunk-size");
+        requirePositive(command.parallel, "--parallel");
+        requirePositive(command.maxConnections, "--max-connections");
         List<String> tableNames = command.tables.stream().map(String::trim).toList();
         if (tableNames.stream().anyMatch(String::isEmpty)) {
             throw new IllegalArgumentException("--tables 含空表名");
@@ -80,22 +82,46 @@ public final class CliMain {
         Path reportPath = outDir.resolve("report.md");
         Dialect sourceDialect = Dialects.of(command.sourceUrl);
         Dialect targetDialect = Dialects.of(command.targetUrl);
+        ConnectionFactory sourceFactory = new DriverManagerConnectionFactory(
+                command.sourceUrl, command.sourceUser, command.sourcePass, sourceDialect.driverClass());
+        ConnectionFactory targetFactory = new DriverManagerConnectionFactory(
+                command.targetUrl, command.targetUser, command.targetPass, targetDialect.driverClass());
+        ConsoleProgressSink sink = new ConsoleProgressSink(tableNames);
 
-        List<TableResult> results = new ArrayList<>();
-        try (Connection source = open(command.sourceUrl, command.sourceUser, command.sourcePass, sourceDialect);
-             Connection target = open(command.targetUrl, command.targetUser, command.targetPass, targetDialect)) {
-            Set<String> tableSet = new LinkedHashSet<>(tableNames);
-            Map<String, TableSpec> sourceSpecs = new MetaLoader().load(source, sourceDialect, tableSet);
-            // 目标侧元数据同载：缺失表在此暴露（T10 转 MISSING_TABLE，本任务按执行失败返回 2）
-            new MetaLoader().load(target, targetDialect, tableSet);
-            TableComparator comparator = new TableComparator(command.chunkSize);
-            CompareOptions opts = new CompareOptions(command.chunkSize, command.maxDetail,
-                    NormalizeOptions.DEFAULT);
-            // 串行逐表；T8 换 CompareEngine 做虚拟线程并行
-            for (String table : tableNames) {
-                results.add(comparator.compare(sourceSpecs.get(table), sourceDialect, source,
-                        targetDialect, target, opts, ProgressSink.noop(), null));
+        // 结果按请求顺序排列；能比对的表交给引擎，结果再按位置放回
+        List<TableResult> results = new ArrayList<>(Collections.nCopies(tableNames.size(), null));
+        List<TablePair> comparable = new ArrayList<>();
+        List<Integer> positions = new ArrayList<>();
+        // 元数据阶段：两端各开一个连接串行加载，各自取自己库里的表名和列名。缺表、主键列对不上的表在这里就出结果
+        try (Connection source = sourceFactory.open(); Connection target = targetFactory.open()) {
+            MetaLoader loader = new MetaLoader();
+            for (int i = 0; i < tableNames.size(); i++) {
+                String table = tableNames.get(i);
+                Optional<TableSpec> sourceSpec = loader.loadTable(source, table);
+                Optional<TableSpec> targetSpec = loader.loadTable(target, table);
+                if (sourceSpec.isEmpty() || targetSpec.isEmpty()) {
+                    TableResult missing = TableResult.notCompared(table, TableStatus.MISSING_TABLE,
+                            missingSide(sourceSpec.isEmpty(), targetSpec.isEmpty()));
+                    results.set(i, missing);
+                    sink.finished(table, missing);
+                    continue;
+                }
+                try {
+                    comparable.add(TablePair.align(table, sourceSpec.get(), targetSpec.get()));
+                    positions.add(i);
+                } catch (IllegalStateException e) {
+                    // 主键列在某一端按名称找不到：这张表比对不了，原因里写明是哪一端缺
+                    TableResult failed = TableResult.notCompared(table, TableStatus.FAILED, e.getMessage());
+                    results.set(i, failed);
+                    sink.finished(table, failed);
+                }
             }
+        }
+        CompareOptions opts = new CompareOptions(command.maxDetail, NormalizeOptions.DEFAULT);
+        List<TableResult> compared = new CompareEngine(command.chunkSize, command.parallel, command.maxConnections)
+                .run(comparable, sourceDialect, targetDialect, sourceFactory, targetFactory, opts, sink);
+        for (int k = 0; k < compared.size(); k++) {
+            results.set(positions.get(k), compared.get(k));
         }
 
         RunInfo runInfo = new RunInfo(startedAt, System.currentTimeMillis() - startedAt,
@@ -107,28 +133,26 @@ public final class CliMain {
         return exitCode(results);
     }
 
-    private static Connection open(String url, String user, String pass, Dialect dialect) throws Exception {
-        Class.forName(dialect.driverClass());
-        return DriverManager.getConnection(url, user, pass);
+    private static void requirePositive(int value, String option) {
+        if (value <= 0) {
+            throw new IllegalArgumentException(option + " 必须大于 0，当前 " + value);
+        }
+    }
+
+    /** 缺表的是哪一端；两端都缺时都写上。 */
+    private static String missingSide(boolean sourceMissing, boolean targetMissing) {
+        if (sourceMissing && targetMissing) {
+            return "源端与目标端都不存在";
+        }
+        return sourceMissing ? "源端不存在" : "目标端不存在";
     }
 
     private static void printSummary(List<TableResult> results, Path reportPath) {
         System.out.println("表级汇总：");
-        for (TableResult r : results) {
-            System.out.println("  " + r.table() + "：" + statusLabel(r.status())
-                    + "（源 " + r.sourceRows() + " 行 / 目标 " + r.targetRows()
-                    + " 行，不一致块 " + r.mismatchedChunks() + "）");
+        for (TableResult result : results) {
+            System.out.println("  " + result.table() + "：" + result.summary());
         }
         System.out.println("报告已写入：" + reportPath);
-    }
-
-    private static String statusLabel(TableStatus status) {
-        return switch (status) {
-            case CONSISTENT -> "一致";
-            case MISMATCH -> "不一致";
-            case MISSING_TABLE -> "表缺失";
-            case FAILED -> "失败";
-        };
     }
 
     /** T5 口径：任一表非 CONSISTENT → 1；T10 再细分 FAILED/MISSING_TABLE。 */

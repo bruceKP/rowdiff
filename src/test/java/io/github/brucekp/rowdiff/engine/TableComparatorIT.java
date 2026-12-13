@@ -2,9 +2,11 @@ package io.github.brucekp.rowdiff.engine;
 
 import io.github.brucekp.rowdiff.demo.DemoDataGenerator;
 import io.github.brucekp.rowdiff.dialect.Dialects;
+import io.github.brucekp.rowdiff.dialect.MysqlDialect;
 import io.github.brucekp.rowdiff.model.DiffType;
 import io.github.brucekp.rowdiff.model.NormalizeOptions;
 import io.github.brucekp.rowdiff.model.RowDiff;
+import io.github.brucekp.rowdiff.model.TableSpec;
 import org.junit.jupiter.api.Test;
 import org.testcontainers.containers.MySQLContainer;
 import org.testcontainers.junit.jupiter.Container;
@@ -18,14 +20,15 @@ import java.sql.Statement;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
-import java.util.Set;
 import java.util.stream.Collectors;
 
 import static io.github.brucekp.rowdiff.engine.Support.CompareOptions;
+import static io.github.brucekp.rowdiff.engine.Support.TablePair;
 import static io.github.brucekp.rowdiff.engine.Support.TableResult;
 import static io.github.brucekp.rowdiff.engine.Support.TableStatus;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -100,7 +103,7 @@ class TableComparatorIT {
     @Test
     void detailsCappedAtMaxDetailWhileDiffRowCountStaysFull() throws Exception {
         TableResult result = runCompare(DIFF_RATE, new CountingSink(),
-                new CompareOptions(5000, 5, NormalizeOptions.DEFAULT));
+                new CompareOptions(5, NormalizeOptions.DEFAULT));
 
         assertEquals(TableStatus.MISMATCH, result.status());
         assertEquals(5, result.details().size());
@@ -183,6 +186,126 @@ class TableComparatorIT {
         assertEquals(1, result.mismatchedChunks());
     }
 
+    // ---- 元数据：表不存在与无主键是两回事；表名只差大小写时用库中实际的表名 ----
+
+    /** 表不存在：加载结果为空，不会报成「无主键」。 */
+    @Test
+    void missingTableLoadsAsEmpty() throws Exception {
+        try (Connection c = conn(MYSQL)) {
+            assertTrue(new MetaLoader().loadTable(c, "no_such_table").isEmpty());
+        }
+    }
+
+    /** 表存在但没有主键：照样报「无主键」，不会被当成缺表。 */
+    @Test
+    void tableWithoutPrimaryKeyIsRejectedAsNoPrimaryKey() throws Exception {
+        try (Connection c = conn(MYSQL); Statement st = c.createStatement()) {
+            st.execute("DROP TABLE IF EXISTS gaps_no_pk");
+            st.execute("CREATE TABLE gaps_no_pk (id BIGINT, v VARCHAR(20))");
+            IllegalStateException e = assertThrows(IllegalStateException.class,
+                    () -> new MetaLoader().loadTable(c, "gaps_no_pk"));
+            assertTrue(e.getMessage().contains("无主键"), e.getMessage());
+            assertFalse(e.getMessage().contains("不存在"), e.getMessage());
+        }
+    }
+
+    /** 表名只差大小写（Linux 上 MySQL 的表名区分大小写）：按不区分大小写找到唯一的那张表，规格用库中实际的表名。 */
+    @Test
+    void tableNameIsResolvedIgnoringCase() throws Exception {
+        try (Connection c = conn(MYSQL); Statement st = c.createStatement()) {
+            st.execute("DROP TABLE IF EXISTS Gaps_Mixed");
+            st.execute("CREATE TABLE Gaps_Mixed (id BIGINT PRIMARY KEY, v VARCHAR(20))");
+
+            TableSpec spec = new MetaLoader().loadTable(c, "gaps_mixed").orElseThrow();
+
+            assertEquals("Gaps_Mixed", spec.name());
+            assertEquals("SELECT COUNT(*) FROM `Gaps_Mixed`", new MysqlDialect().countSql(spec.name()));
+            st.execute("DROP TABLE Gaps_Mixed");
+        }
+    }
+
+    // ---- 明细上限：差异行数全量累计，明细停在上限；截断时保留哪些行取决于明细的输出顺序 ----
+
+    /** 目标端尾部多出 12 行（超过一页），明细上限 5：明细是目标端主键序的前 5 行，差异行数仍是 12。 */
+    @Test
+    void targetTailIsCappedAtMaxDetailWhileDiffRowCountStaysFull() {
+        List<Long> tail = new ArrayList<>();
+        for (long id = 301; id <= 312; id++) tail.add(id);
+
+        TableResult result = compareKeys(spacedIds(30), join(spacedIds(30), tail), 5, ProgressSink.noop());
+
+        assertDetails(result, DiffType.ONLY_TARGET, "301", "302", "303", "304", "305");
+        assertTrue(result.detailsTruncated());
+        assertEquals(12, result.totalDiffRows());
+    }
+
+    /** 目标端在前两块的范围内多出 15 行，明细上限 5：全部计入差异行数，明细保留目标端主键序的前 5 行。 */
+    @Test
+    void extraTargetRowsInsideChunksAreCappedAtMaxDetail() {
+        List<Long> target = new ArrayList<>();
+        for (long id = 10; id <= 300; id += 10) {
+            target.add(id);
+            if (id <= 150) target.add(id + 5);
+        }
+
+        TableResult result = compareKeys(spacedIds(30), target, 5, ProgressSink.noop());
+
+        assertDetails(result, DiffType.ONLY_TARGET, "15", "25", "35", "45", "55");
+        assertTrue(result.detailsTruncated());
+        assertEquals(15, result.totalDiffRows());
+    }
+
+    /**
+     * 第一块里既有仅源端有的行（20），又有仅目标端有的行（15、25、35；目标端在这一块的范围里超过一页），明细上限 3：
+     * 先列源端主键序的差异，再列仅目标端有的行，截断按这个顺序进行；差异行数仍是 4。
+     */
+    @Test
+    void detailsListSourceSideDiffsBeforeExtraTargetRowsWhenCapped() {
+        List<Long> target = new ArrayList<>(spacedIds(30));
+        target.remove(Long.valueOf(20));
+        target.addAll(List.of(15L, 25L, 35L));
+
+        TableResult result = compareKeys(spacedIds(30), target, 3, ProgressSink.noop());
+
+        assertEquals(List.of(new RowDiff(DiffType.ONLY_SOURCE, "20", List.of()),
+                new RowDiff(DiffType.ONLY_TARGET, "15", List.of()),
+                new RowDiff(DiffType.ONLY_TARGET, "25", List.of())), result.details());
+        assertTrue(result.detailsTruncated());
+        assertEquals(4, result.totalDiffRows());
+        assertEquals(1, result.mismatchedChunks());
+    }
+
+    /** 断言：表判为不一致，明细恰好是给定类型、给定主键的行（差异行数另行断言）。 */
+    private static void assertDetails(TableResult result, DiffType type, String... pks) {
+        assertEquals(TableStatus.MISMATCH, result.status());
+        assertEquals(Arrays.stream(pks).map(pk -> new RowDiff(type, pk, List.of())).toList(), result.details());
+    }
+
+    // ---- 进度回调抛异常：回调只用于展示，不能改变比对结果 ----
+
+    /** 结束回调抛运行时异常：表不能因此标成失败，结束回调也不能被调用第二次。 */
+    @Test
+    void throwingFinishedCallbackDoesNotFailTheTableOrRepeatTheCallback() {
+        ThrowingSink sink = new ThrowingSink(true);
+
+        TableResult result = compareKeys(spacedIds(30), spacedIds(30), 1000, sink);
+
+        assertEquals(TableStatus.CONSISTENT, result.status());
+        assertEquals(1, sink.finishedCalls);
+    }
+
+    /** 开始、块进度回调抛运行时异常：比对照常完成，结束回调恰好调用一次并拿到真实结果。 */
+    @Test
+    void throwingProgressCallbackDoesNotFailTheTable() {
+        ThrowingSink sink = new ThrowingSink(false);
+
+        TableResult result = compareKeys(spacedIds(30), spacedIds(30), 1000, sink);
+
+        assertEquals(TableStatus.CONSISTENT, result.status());
+        assertEquals(1, sink.finishedCalls);
+        assertEquals(TableStatus.CONSISTENT, sink.lastStatus);
+    }
+
     /** 断言：表判为不一致，差异明细恰好是给定类型、给定主键的行，差异行数等于主键个数。 */
     private static void assertDiffs(TableResult result, DiffType type, String... pks) {
         assertEquals(TableStatus.MISMATCH, result.status());
@@ -204,20 +327,29 @@ class TableComparatorIT {
         return all;
     }
 
-    /** 两端各建一张 gaps 表（id BIGINT 主键 + v），按给定的主键造数后以每块 10 行比对。 */
+    /** 两端各建一张 gaps 表（id BIGINT 主键 + v），按给定的主键造数后以每块 10 行比对，明细上限 1000。 */
     private TableResult compareKeys(List<Long> sourceIds, List<Long> targetIds) {
+        return compareKeys(sourceIds, targetIds, 1000, ProgressSink.noop());
+    }
+
+    /** 同上，并指定明细上限与进度回调。 */
+    private TableResult compareKeys(List<Long> sourceIds, List<Long> targetIds, int maxDetail, ProgressSink sink) {
         try (Connection source = conn(MYSQL); Connection target = conn(MYSQL2)) {
             seedKeys(source, sourceIds);
             seedKeys(target, targetIds);
-            var spec = new MetaLoader()
-                    .load(source, Dialects.of(MYSQL.getJdbcUrl()), Set.of(KEYS_TABLE))
-                    .get(KEYS_TABLE);
-            return new TableComparator(KEYS_CHUNK).compare(spec, Dialects.of(MYSQL.getJdbcUrl()), source,
-                    Dialects.of(MYSQL2.getJdbcUrl()), target,
-                    new CompareOptions(KEYS_CHUNK, 1000, NormalizeOptions.DEFAULT), ProgressSink.noop(), null);
+            return new TableComparator(KEYS_CHUNK).compare(loadPair(source, target, KEYS_TABLE),
+                    Dialects.of(MYSQL.getJdbcUrl()), source, Dialects.of(MYSQL2.getJdbcUrl()), target,
+                    new CompareOptions(maxDetail, NormalizeOptions.DEFAULT), sink, null);
         } catch (Exception e) {
             throw new IllegalStateException(e);
         }
+    }
+
+    /** 两端各加载自己的规格并按名称对齐列。 */
+    private static TablePair loadPair(Connection source, Connection target, String table) throws SQLException {
+        MetaLoader loader = new MetaLoader();
+        return TablePair.align(table, loader.loadTable(source, table).orElseThrow(),
+                loader.loadTable(target, table).orElseThrow());
     }
 
     private static void seedKeys(Connection c, List<Long> ids) throws SQLException {
@@ -236,11 +368,8 @@ class TableComparatorIT {
         try (Connection source = conn(MYSQL); Connection target = conn(MYSQL2)) {
             DemoDataGenerator.seed(source, TABLE, ROWS, 0.0);
             DemoDataGenerator.seed(target, TABLE, ROWS, diffRate);
-            var spec = new MetaLoader()
-                    .load(source, Dialects.of(MYSQL.getJdbcUrl()), Set.of(TABLE))
-                    .get(TABLE);
             return new TableComparator(5000)
-                    .compare(spec, Dialects.of(MYSQL.getJdbcUrl()), source,
+                    .compare(loadPair(source, target, TABLE), Dialects.of(MYSQL.getJdbcUrl()), source,
                             Dialects.of(MYSQL2.getJdbcUrl()), target,
                             opts, sink, null);
         }
@@ -271,5 +400,30 @@ class TableComparatorIT {
         @Override public void finished(String table, TableResult result) {}
 
         long chunks() { return this.chunks; }
+    }
+
+    /** 回调抛异常的 sink：throwOnFinished 为 true 时结束回调抛异常，否则开始与块进度回调抛异常；并统计结束回调的调用次数。 */
+    private static final class ThrowingSink implements ProgressSink {
+        private final boolean throwOnFinished;
+        private int finishedCalls;
+        private TableStatus lastStatus;
+
+        private ThrowingSink(boolean throwOnFinished) {
+            this.throwOnFinished = throwOnFinished;
+        }
+
+        @Override public void began(String table) {
+            if (!throwOnFinished) throw new IllegalStateException("began 回调故障");
+        }
+
+        @Override public void chunkDone(String table, long chunksDone) {
+            if (!throwOnFinished) throw new IllegalStateException("chunkDone 回调故障");
+        }
+
+        @Override public void finished(String table, TableResult result) {
+            finishedCalls++;
+            lastStatus = result.status();
+            if (throwOnFinished) throw new IllegalStateException("finished 回调故障");
+        }
     }
 }

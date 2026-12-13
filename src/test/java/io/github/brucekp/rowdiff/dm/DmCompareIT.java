@@ -32,7 +32,7 @@ import java.sql.Timestamp;
 import java.sql.Types;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Set;
+import java.util.Locale;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -42,7 +42,8 @@ import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * 达梦跨库集成：源 MySQL（Testcontainers 一次性容器）→ 目标达梦（本机常驻实例，不走 Testcontainers）。
+ * 达梦跨库集成：MySQL（Testcontainers 一次性容器）与达梦（本机常驻实例，不走 Testcontainers）互相比对。
+ * 多数场景是源 MySQL → 目标达梦，另有反方向（源达梦 → 目标 MySQL）的用例。
  * 每个场景对达梦两种初始化各跑一遍（spec §10.3）：大小写不敏感 5236 / 大小写敏感 5237。
  * 两个实例的启动方式见 docker-compose.yml 与 scripts/dm8-sensitive.sh；仅 {@code mvn -Pdm test} 运行本类。
  */
@@ -75,6 +76,8 @@ class DmCompareIT {
     /** 本次调用所用的达梦实例与其上造过的表（达梦实例是常驻开发库，用完即删，见 {@link #dropDmTables()}）。 */
     private String dmUrl;
     private final List<String> dmTables = new ArrayList<>();
+    /** 用不带引号的 SQL 建的表：清理时同样不能带引号。 */
+    private final List<String> dmUnquotedTables = new ArrayList<>();
 
     /**
      * 两种达梦实例各跑一遍（spec §10.3）。每项带上该实例应有的大写敏感模式：
@@ -182,6 +185,80 @@ class DmCompareIT {
     }
 
     /**
+     * 场景 5（两端各用自己库里的标识符）：达梦一侧用不带引号的 SQL 建表，列名按建表语句里的写法存成大写
+     * （ID / CUSTOMER / AMOUNT …）；在大小写敏感实例上，表名也会存成大写（ORDERS_DM_UPPER）。
+     * MySQL 一侧是造数器建的小写同名表（orders_dm_upper / id / customer / amount …）。
+     * 两端数据相同应判一致；达梦侧改一行后应恰好报 1 行差异，并定位到 amount 列。
+     * 正向（源 MySQL、目标达梦）和反向（源达梦、目标 MySQL）都要成立。
+     */
+    @ParameterizedTest(name = "[{index}] dm={0} caseSensitive={1}")
+    @MethodSource("dmInstances")
+    void unquotedDamengTableComparesWithLowercaseMysqlTable(String dmUrl, String caseSensitive) throws Exception {
+        assertCaseSensitiveMode(dmUrl, caseSensitive);
+        String table = "orders_dm_upper";
+        seedMysql(table, 0.0);
+        copyMysqlRowsToUnquotedDmTable(dmUrl, table);
+        Path report = outDir.resolve("report.md");
+
+        int exit = execute(dmUrl, table);
+
+        String md = Files.readString(report);
+        assertEquals(0, exit, md);
+        assertTrue(md.contains("| " + table + " | 一致 | " + ROWS + " | " + ROWS + " | 0 | 0 |"), md);
+
+        long id = ROWS / 2;
+        try (Connection conn = dmConnection(dmUrl); Statement st = conn.createStatement()) {
+            assertEquals(1, st.executeUpdate("UPDATE " + table + " SET AMOUNT = AMOUNT + 0.01 WHERE ID = " + id),
+                    "应恰好改动一行");
+        }
+
+        assertEquals(1, execute(dmUrl, table));
+        md = Files.readString(report);
+        assertTrue(md.contains("| " + table + " | 不一致 | " + ROWS + " | " + ROWS + " | 1 | 1 |"), md);
+        // 源端是 MySQL：明细里的列名用源端的名称（小写）
+        assertTrue(md.contains("| MISMATCH | " + id + " | amount | "), md);
+
+        // 反向：达梦是源端，MySQL 是目标端。列名用源端的名称，即达梦一侧建表时写入的 AMOUNT
+        assertEquals(1, executeReverse(dmUrl, table));
+        md = Files.readString(report);
+        assertTrue(md.contains("| " + table + " | 不一致 | " + ROWS + " | " + ROWS + " | 1 | 1 |"), md);
+        assertTrue(md.contains("| MISMATCH | " + id + " | AMOUNT | "), md);
+
+        // 请求的表名改用大写：MySQL 在 Linux 上表名区分大小写，要按不区分大小写找到小写的同名表（数据仍是改过的状态）
+        String upperName = table.toUpperCase(Locale.ROOT);
+        assertEquals(1, execute(dmUrl, upperName));
+        md = Files.readString(report);
+        assertTrue(md.contains("| " + upperName + " | 不一致 | " + ROWS + " | " + ROWS + " | 1 | 1 |"), md);
+        assertTrue(md.contains("| MISMATCH | " + id + " | amount | "), md);
+    }
+
+    /** 场景 6（反方向）：源达梦、目标 MySQL。两端相同判一致；达梦（源端）改一行的时间后判不一致，明细定位到这一行的时间列。 */
+    @ParameterizedTest(name = "[{index}] dm={0} caseSensitive={1}")
+    @MethodSource("dmInstances")
+    void reverseDirectionDamengSourceMysqlTarget(String dmUrl, String caseSensitive) throws Exception {
+        assertCaseSensitiveMode(dmUrl, caseSensitive);
+        String table = "orders_dm_reverse";
+        seedMysql(table, 0.0);
+        seedDm(dmUrl, table, 0.0);
+        Path report = outDir.resolve("report.md");
+
+        int exit = executeReverse(dmUrl, table);
+
+        String md = Files.readString(report);
+        assertEquals(0, exit, md);
+        assertTrue(md.contains("| " + table + " | 一致 | " + ROWS + " | " + ROWS + " | 0 | 0 |"), md);
+
+        long id = ROWS / 2;
+        updateDm(dmUrl, "UPDATE \"" + table + "\" SET \"created_at\" = DATEADD(SECOND, 1, \"created_at\")"
+                + " WHERE \"id\" = ?", id);
+
+        assertEquals(1, executeReverse(dmUrl, table));
+        md = Files.readString(report);
+        assertTrue(md.contains("| " + table + " | 不一致 | " + ROWS + " | " + ROWS + " | 1 | 1 |"), md);
+        assertTrue(md.contains("| MISMATCH | " + id + " | created_at | "), md);
+    }
+
+    /**
      * 比对规格取源端（MySQL）元数据，达梦一侧按同一份 sqlType 规范化。
      * 断言金额=DECIMAL、时间=TIMESTAMP 且都不是 LOB；两端首行逐列规范化结果相同（即达梦取回类型被正确路由）。
      */
@@ -191,7 +268,9 @@ class DmCompareIT {
         try (Connection mysql = DriverManager.getConnection(
                 MYSQL.getJdbcUrl(), MYSQL.getUsername(), MYSQL.getPassword());
              Connection dm = dmConnection(dmUrl)) {
-            TableSpec spec = new MetaLoader().load(mysql, mysqlDialect, Set.of(table)).get(table);
+            // 两端各加载自己的规格：规范化用的列定义取源端（MySQL），达梦一侧取首行时用达梦自己的规格生成 SQL
+            TableSpec spec = new MetaLoader().loadTable(mysql, table).orElseThrow();
+            TableSpec dmSpec = new MetaLoader().loadTable(dm, table).orElseThrow();
             ColumnSpec amount = column(spec, "amount");
             ColumnSpec createdAt = column(spec, "created_at");
             assertEquals(Types.DECIMAL, amount.sqlType(), "金额列的 JDBC 类型");
@@ -199,7 +278,7 @@ class DmCompareIT {
             assertFalse(amount.isLob() || createdAt.isLob(), "金额/时间列不应按 LOB 跳过");
 
             List<Object> fromMysql = firstRow(mysql, mysqlDialect, spec);
-            List<Object> fromDm = firstRow(dm, dmDialect, spec);
+            List<Object> fromDm = firstRow(dm, dmDialect, dmSpec);
             ValueNormalizer normalizer = new ValueNormalizer();
             for (int i = 0; i < spec.columns().size(); i++) {
                 ColumnSpec col = spec.columns().get(i);
@@ -240,6 +319,19 @@ class DmCompareIT {
                 "--out", outDir.toString());
     }
 
+    /** 反方向：源端达梦、目标端 MySQL。 */
+    private int executeReverse(String dmUrl, String table) {
+        return CliMain.execute(
+                "--source-url", dmUrl,
+                "--source-user", DM_USER,
+                "--source-pass", DM_PASS,
+                "--target-url", MYSQL.getJdbcUrl(),
+                "--target-user", MYSQL.getUsername(),
+                "--target-pass", MYSQL.getPassword(),
+                "-t", table,
+                "--out", outDir.toString());
+    }
+
     private static void seedMysql(String table, double diffRate) throws Exception {
         try (Connection conn = DriverManager.getConnection(
                 MYSQL.getJdbcUrl(), MYSQL.getUsername(), MYSQL.getPassword())) {
@@ -257,6 +349,42 @@ class DmCompareIT {
         }
     }
 
+    /**
+     * 达梦一侧用不带引号的 SQL 建表并插入（大小写敏感实例上标识符存成大写）。
+     * 数据从 MySQL 一侧逐行照搬（金额、时间按原类型写入），保证两端相同。
+     */
+    private void copyMysqlRowsToUnquotedDmTable(String dmUrl, String table) throws Exception {
+        this.dmUrl = dmUrl;
+        dmUnquotedTables.add(table);
+        String columns = "ID, CUSTOMER, AMOUNT, STATUS, CREATED_AT";
+        try (Connection dm = dmConnection(dmUrl); Statement st = dm.createStatement()) {
+            st.execute("DROP TABLE IF EXISTS " + table);
+            st.execute("CREATE TABLE " + table + " (ID BIGINT PRIMARY KEY, CUSTOMER VARCHAR(100),"
+                    + " AMOUNT DECIMAL(12,2), STATUS VARCHAR(20), CREATED_AT TIMESTAMP)");
+            // 达梦驱动在 prepare 时就解析表名，插入语句必须在建表之后再准备
+            try (Connection mysql = DriverManager.getConnection(
+                    MYSQL.getJdbcUrl(), MYSQL.getUsername(), MYSQL.getPassword());
+                 Statement query = mysql.createStatement();
+                 ResultSet rs = query.executeQuery("SELECT " + columns + " FROM " + table);
+                 PreparedStatement ps = dm.prepareStatement(
+                         "INSERT INTO " + table + " (" + columns + ") VALUES (?,?,?,?,?)")) {
+                int pending = 0;
+                while (rs.next()) {
+                    ps.setLong(1, rs.getLong(1));
+                    ps.setString(2, rs.getString(2));
+                    ps.setBigDecimal(3, rs.getBigDecimal(3));
+                    ps.setString(4, rs.getString(4));
+                    ps.setTimestamp(5, rs.getTimestamp(5));
+                    ps.addBatch();
+                    if (++pending % 5000 == 0) {
+                        ps.executeBatch();
+                    }
+                }
+                ps.executeBatch();
+            }
+        }
+    }
+
     /** 达梦实例是常驻开发库而非一次性容器：本次调用造的表用完即删，残留数据会掩盖后续运行的方言问题。 */
     @AfterEach
     void dropDmTables() throws SQLException {
@@ -266,6 +394,10 @@ class DmCompareIT {
         try (Connection conn = dmConnection(dmUrl); Statement st = conn.createStatement()) {
             for (String table : dmTables) {
                 st.execute("DROP TABLE IF EXISTS \"" + table + "\"");
+            }
+            // 不带引号建的表在大小写敏感实例上存成大写，加引号的小写名字删不掉它，必须同样不带引号
+            for (String table : dmUnquotedTables) {
+                st.execute("DROP TABLE IF EXISTS " + table);
             }
         }
     }
