@@ -13,7 +13,6 @@ import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
-import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * 两端规格对齐（纯函数）：比对的列是两端都有的列（按名称匹配，不区分大小写），顺序以源端为准；
@@ -98,30 +97,32 @@ class TablePairTest {
         assertEquals(0, pair.target().pkIndex());
     }
 
-    /** 目标端的列里没有源端的主键列：这张表对不上，错误信息说明缺的是目标端。 */
+    /**
+     * 两端的主键列名不同，但这两个列名在两端都存在（源端主键是 id、目标端主键是 order_no）：这张表比对不了。
+     * 否则目标端会按 id 分页，而 id 在目标端不是主键：重复的值会在翻页时被跳过，NULL 永远取不到，差异会少计。
+     */
     @Test
-    void missingPrimaryKeyColumnOnTargetNamesTheTargetSide() {
-        ColumnSpec orderNo = new ColumnSpec("order_no", Types.BIGINT, "BIGINT", 1);
+    void primaryKeyColumnsWithDifferentNamesAreRejected() {
+        ColumnSpec orderNo = new ColumnSpec("order_no", Types.BIGINT, "BIGINT", 2);
+        TableSpec source = new TableSpec("orders", ID, List.of(ID, orderNo, CUSTOMER), 0);
+        TableSpec target = new TableSpec("orders", orderNo, List.of(UPPER_ID, orderNo, UPPER_CUSTOMER), 1);
+
+        IllegalStateException e = assertThrows(IllegalStateException.class,
+                () -> TablePair.align("orders", source, target));
+
+        assertEquals("表 orders 两端主键列不同：源端 id，目标端 order_no", e.getMessage());
+    }
+
+    /** 主键列名不同，而且一端根本没有另一端的主键列：同样按两端主键列不同处理，写明两端的名字。 */
+    @Test
+    void primaryKeyColumnMissingOnOneSideIsReportedAsDifferentPrimaryKeyColumns() {
+        ColumnSpec orderNo = new ColumnSpec("ORDER_NO", Types.BIGINT, "BIGINT", 1);
         TableSpec target = new TableSpec("orders", orderNo, List.of(orderNo, UPPER_CUSTOMER), 0);
 
         IllegalStateException e = assertThrows(IllegalStateException.class,
                 () -> TablePair.align("orders",
                         new TableSpec("orders", ID, List.of(ID, CUSTOMER), 0), target));
 
-        assertTrue(e.getMessage().contains("目标端缺主键列 id"), e.getMessage());
-        assertTrue(e.getMessage().contains("orders"), e.getMessage());
-    }
-
-    /** 目标端的主键列在源端的列里找不到：错误信息说明缺的是源端。 */
-    @Test
-    void missingPrimaryKeyColumnOnSourceNamesTheSourceSide() {
-        ColumnSpec orderNo = new ColumnSpec("ORDER_NO", Types.BIGINT, "BIGINT", 1);
-        TableSpec target = new TableSpec("orders", orderNo, List.of(UPPER_ID, orderNo), 1);
-
-        IllegalStateException e = assertThrows(IllegalStateException.class,
-                () -> TablePair.align("orders",
-                        new TableSpec("orders", ID, List.of(ID, CUSTOMER), 0), target));
-
-        assertTrue(e.getMessage().contains("源端缺主键列 ORDER_NO"), e.getMessage());
+        assertEquals("表 orders 两端主键列不同：源端 id，目标端 ORDER_NO", e.getMessage());
     }
 }

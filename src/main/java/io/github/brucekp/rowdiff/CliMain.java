@@ -24,14 +24,16 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.sql.Connection;
+import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Optional;
 
 /**
- * 入口。退出码：0=全一致 / 1=任一表非 CONSISTENT（不一致、缺表、比对失败）/ 2=参数解析、连接、元数据或 IO 失败。
- * 缺表按表记为 MISSING_TABLE，其余表照常比对；表存在但没有（单列）主键仍属于元数据失败，返回 2。
+ * 入口。退出码：0=全一致 / 1=任一表非 CONSISTENT / 2=参数解析、连接或 IO 失败。
+ * 单张表的问题只影响这一张表，其余的表照常比对并生成报告：缺表记为 MISSING_TABLE；
+ * 没有主键、主键由多列组成、表名匹配到多张表、两端主键列不同，都记为 FAILED 并写明原因。
  * （T10 将把 FAILED/MISSING_TABLE 的口径收敛为终版。）
  */
 public final class CliMain {
@@ -59,7 +61,7 @@ public final class CliMain {
         return commandLine.execute(args);
     }
 
-    /** 执行策略出口：本任务任何装配/连接/元数据/IO 异常统一归为退出码 2。 */
+    /** 执行策略出口：装配、连接或 IO 异常统一归为退出码 2（单张表的元数据问题已在逐表处理时记为该表失败）。 */
     private static int run(RowdiffCommand command) {
         try {
             return runChecked(command);
@@ -92,28 +94,39 @@ public final class CliMain {
         List<TableResult> results = new ArrayList<>(Collections.nCopies(tableNames.size(), null));
         List<TablePair> comparable = new ArrayList<>();
         List<Integer> positions = new ArrayList<>();
-        // 元数据阶段：两端各开一个连接串行加载，各自取自己库里的表名和列名。缺表、主键列对不上的表在这里就出结果
+        // 元数据阶段：两端各开一个连接串行加载，各自取自己库里的表名和列名。
+        // 加载时遇到的问题只影响所在的那张表，其余的表照常比对
         try (Connection source = sourceFactory.open(); Connection target = targetFactory.open()) {
             MetaLoader loader = new MetaLoader();
             for (int i = 0; i < tableNames.size(); i++) {
                 String table = tableNames.get(i);
-                Optional<TableSpec> sourceSpec = loader.loadTable(source, table);
-                Optional<TableSpec> targetSpec = loader.loadTable(target, table);
-                if (sourceSpec.isEmpty() || targetSpec.isEmpty()) {
-                    TableResult missing = TableResult.notCompared(table, TableStatus.MISSING_TABLE,
-                            missingSide(sourceSpec.isEmpty(), targetSpec.isEmpty()));
-                    results.set(i, missing);
-                    sink.finished(table, missing);
+                SideLoad sourceSide = loadSide(loader, source, "源端", table);
+                SideLoad targetSide = loadSide(loader, target, "目标端", table);
+                // 先确认表在两端是否存在，再检查主键：一端缺表而另一端的同名表没有主键时，报的是缺表
+                if (sourceSide.missing() || targetSide.missing()) {
+                    results.set(i, withoutComparing(table, TableStatus.MISSING_TABLE,
+                            missingSide(sourceSide.missing(), targetSide.missing()), sink));
+                    continue;
+                }
+                List<String> errors = new ArrayList<>();
+                if (sourceSide.error() != null) {
+                    errors.add(sourceSide.error());
+                }
+                if (targetSide.error() != null) {
+                    errors.add(targetSide.error());
+                }
+                if (!errors.isEmpty()) {
+                    // 没有主键、主键由多列组成、表名匹配到多张表：原因里写明是哪一端的表
+                    results.set(i, withoutComparing(table, TableStatus.FAILED, String.join("；", errors), sink));
                     continue;
                 }
                 try {
-                    comparable.add(TablePair.align(table, sourceSpec.get(), targetSpec.get()));
+                    comparable.add(TablePair.align(table, sourceSide.spec().orElseThrow(),
+                            targetSide.spec().orElseThrow()));
                     positions.add(i);
                 } catch (IllegalStateException e) {
-                    // 主键列在某一端按名称找不到：这张表比对不了，原因里写明是哪一端缺
-                    TableResult failed = TableResult.notCompared(table, TableStatus.FAILED, e.getMessage());
-                    results.set(i, failed);
-                    sink.finished(table, failed);
+                    // 两端的主键列不同：这张表比对不了，原因里写明两端的主键列名
+                    results.set(i, withoutComparing(table, TableStatus.FAILED, e.getMessage(), sink));
                 }
             }
         }
@@ -145,6 +158,37 @@ public final class CliMain {
             return "源端与目标端都不存在";
         }
         return sourceMissing ? "源端不存在" : "目标端不存在";
+    }
+
+    /**
+     * 一端的元数据加载结果。表不存在时 spec 与 error 都为空；加载时遇到问题（没有主键、表名匹配到多张表）时
+     * spec 为空，error 写明是哪一端的表出了什么问题；加载成功时 spec 是这一端的表规格。
+     */
+    private record SideLoad(Optional<TableSpec> spec, String error) {
+        boolean missing() {
+            return spec.isEmpty() && error == null;
+        }
+    }
+
+    /**
+     * 加载一端的表规格。元数据问题不往上抛，记在结果里，由调用方把这一张表标为失败；
+     * 数据库连接本身出错（SQLException）仍然往上抛。
+     */
+    private static SideLoad loadSide(MetaLoader loader, Connection conn, String side, String table)
+            throws SQLException {
+        try {
+            return new SideLoad(loader.loadTable(conn, table), null);
+        } catch (IllegalStateException e) {
+            return new SideLoad(Optional.empty(), side + e.getMessage());
+        }
+    }
+
+    /** 这张表没有比对就出了结果（缺表或失败）：记下结果，并在控制台上打出它的结束行。 */
+    private static TableResult withoutComparing(String table, TableStatus status, String error,
+                                                ConsoleProgressSink sink) {
+        TableResult result = TableResult.notCompared(table, status, error);
+        sink.finished(table, result);
+        return result;
     }
 
     private static void printSummary(List<TableResult> results, Path reportPath) {

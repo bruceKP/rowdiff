@@ -20,8 +20,8 @@ public final class MetaLoader {
 
     /**
      * 加载一张表的规格。
-     * 表不存在时返回 empty；表存在但没有主键，或主键由多列组成时抛 IllegalStateException。
-     * 缺表与无主键是两回事，不能混在一起报。
+     * 表不存在时返回 empty；表存在但没有主键、主键由多列组成、或表名匹配到多张表时抛 IllegalStateException。
+     * 缺表与无主键是两回事，不能混在一起报。抛出的异常只关系到这一张表，由调用方按表处理。
      */
     public Optional<TableSpec> loadTable(Connection conn, String tableName) throws SQLException {
         DatabaseMetaData md = conn.getMetaData();
@@ -76,7 +76,7 @@ public final class MetaLoader {
      * 先按给定名称直接查，有逐字相同的表就用它（名称里的 _ 和 % 会被驱动当成通配符，所以结果还要逐字比对）；
      * 没有时再在当前 schema 的全部表里按不区分大小写找一次——达梦大小写敏感实例上不带引号建的表会存成大写，
      * 而命令行给的通常是另一端（如 MySQL）的小写名。
-     * 不区分大小写匹配到多张表时无法确定是哪一张，按异常处理。
+     * 不区分大小写匹配到多张表时无法确定是哪一张，抛 IllegalStateException 并列出匹配到的表名。
      */
     private static String findTable(DatabaseMetaData md, String catalog, String schema, String tableName)
             throws SQLException {
@@ -87,7 +87,7 @@ public final class MetaLoader {
                 }
             }
         }
-        String sameNameIgnoringCase = null;
+        List<String> sameNameIgnoringCase = new ArrayList<>();
         try (ResultSet rs = md.getTables(catalog, schema, null, null)) {
             while (rs.next()) {
                 String stored = rs.getString("TABLE_NAME");
@@ -95,14 +95,15 @@ public final class MetaLoader {
                     return stored;
                 }
                 if (stored != null && stored.equalsIgnoreCase(tableName)) {
-                    if (sameNameIgnoringCase != null) {
-                        throw new IllegalStateException("表 " + tableName + " 按名称不区分大小写匹配到多张表，请改用与库中一致的表名");
-                    }
-                    sameNameIgnoringCase = stored;
+                    sameNameIgnoringCase.add(stored);
                 }
             }
         }
-        return sameNameIgnoringCase;
+        if (sameNameIgnoringCase.size() > 1) {
+            throw new IllegalStateException("表 " + tableName + " 按名称不区分大小写匹配到多张表："
+                    + String.join("、", sameNameIgnoringCase) + "，请改用与库中一致的表名");
+        }
+        return sameNameIgnoringCase.isEmpty() ? null : sameNameIgnoringCase.get(0);
     }
 
     /** 按 ColumnSpec.ordinal（1 起始的元数据 ORDINAL_POSITION）升序返回新列表，不改动入参。 */

@@ -70,33 +70,31 @@ public final class Support {
      * table 是请求比对时给的表名（结果与进度都用它）；source 与 target 是两端各自的规格，
      * 表名和列名都是那一端库里实际存储的写法，各自的 SQL 由此生成。
      * 两者的列逐位对应：规范化与差异明细里的列名一律用 source 的列定义，target 只用来生成目标端 SQL。
+     * 两端的主键列同名（不区分大小写），target 的主键就是目标端自己的主键列，目标端按它分页。
      */
     public record TablePair(String table, TableSpec source, TableSpec target) {
 
         /**
          * 两端各加载自己的元数据后对齐。比对的列是两端都有的列：按名称匹配，不区分大小写，顺序以源端为准
          * （达梦大小写敏感实例上不带引号建的表，列名会存成大写，而 MySQL 一侧通常是小写）。
-         * 主键列必须在两端都能按名称找到，否则抛 IllegalStateException，消息写明是哪一端缺主键列。
+         * 两端的主键列必须同名（不区分大小写），否则抛 IllegalStateException 并写明两端的主键列名。
+         * 不能只要求源端的主键列在目标端存在：那样目标端会按一个不是自己主键的列分页，
+         * 这一列有重复值时翻页会跳过同值的行，有 NULL 时那些行永远取不到。
          */
         public static TablePair align(String table, TableSpec source, TableSpec target) {
-            ColumnSpec targetPk = findColumn(target.columns(), source.pk().name());
-            boolean sourceHasTargetPk = findColumn(source.columns(), target.pk().name()) != null;
-            if (targetPk == null || !sourceHasTargetPk) {
-                List<String> missing = new ArrayList<>();
-                if (targetPk == null) {
-                    missing.add("目标端缺主键列 " + source.pk().name());
-                }
-                if (!sourceHasTargetPk) {
-                    missing.add("源端缺主键列 " + target.pk().name());
-                }
-                throw new IllegalStateException("表 " + table + " 的主键列在两端对不上：" + String.join("；", missing));
+            if (!source.pk().name().equalsIgnoreCase(target.pk().name())) {
+                throw new IllegalStateException("表 " + table + " 两端主键列不同：源端 " + source.pk().name()
+                        + "，目标端 " + target.pk().name());
             }
             List<ColumnSpec> sourceColumns = new ArrayList<>();
             List<ColumnSpec> targetColumns = new ArrayList<>();
+            ColumnSpec targetPk = target.pk();
             int pkIndex = -1;
             for (int i = 0; i < source.columns().size(); i++) {
                 ColumnSpec sourceColumn = source.columns().get(i);
-                ColumnSpec targetColumn = findColumn(target.columns(), sourceColumn.name());
+                // 主键位置直接取目标端自己的主键列，其余的列按名称对应
+                ColumnSpec targetColumn = i == source.pkIndex() ? targetPk
+                        : findColumn(target.columns(), sourceColumn.name());
                 if (targetColumn == null) {
                     continue;
                 }
@@ -134,6 +132,13 @@ public final class Support {
         public Connection open() throws Exception {
             Class.forName(driverClass);
             return DriverManager.getConnection(url, user, pass);
+        }
+
+        /** 密码不进 toString：record 自动生成的写法会带出明文密码，这个对象一旦被打印进日志就泄露了。 */
+        @Override
+        public String toString() {
+            return getClass().getSimpleName() + "[url=" + url + ", user=" + user + ", pass=****, driverClass="
+                    + driverClass + "]";
         }
     }
 }

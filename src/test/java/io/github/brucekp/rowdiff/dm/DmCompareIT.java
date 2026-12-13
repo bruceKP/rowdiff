@@ -11,6 +11,7 @@ import io.github.brucekp.rowdiff.model.NormalizeOptions;
 import io.github.brucekp.rowdiff.model.TableSpec;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Tag;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
@@ -256,6 +257,34 @@ class DmCompareIT {
         md = Files.readString(report);
         assertTrue(md.contains("| " + table + " | 不一致 | " + ROWS + " | " + ROWS + " | 1 | 1 |"), md);
         assertTrue(md.contains("| MISMATCH | " + id + " | created_at | "), md);
+    }
+
+    /**
+     * 场景 7（只在大小写敏感实例上）：表名匹配到多张表。同一个 schema 里有 ORDERS_AMBIGUOUS 和 Orders_Ambiguous
+     * 两张只有大小写不同的表，用小写名字 orders_ambiguous 请求时无法确定是哪一张。
+     * 这张表应记为失败并写明匹配到多张表，整次运行照常产出报告（MySQL 一侧的表是正常的）。
+     */
+    @Test
+    void ambiguousTableNameOnDamengFailsOnlyThatTable() throws Exception {
+        assertCaseSensitiveMode(DM_CASE_SENSITIVE, "1");
+        String table = "orders_ambiguous";
+        this.dmUrl = DM_CASE_SENSITIVE;
+        // 两张表的名字只差大小写，清理时必须按各自的写法加引号
+        dmTables.addAll(List.of("ORDERS_AMBIGUOUS", "Orders_Ambiguous"));
+        seedMysql(table, 0.0);
+        try (Connection conn = dmConnection(DM_CASE_SENSITIVE); Statement st = conn.createStatement()) {
+            st.execute("DROP TABLE IF EXISTS \"ORDERS_AMBIGUOUS\"");
+            st.execute("DROP TABLE IF EXISTS \"Orders_Ambiguous\"");
+            st.execute("CREATE TABLE \"ORDERS_AMBIGUOUS\" (\"id\" BIGINT PRIMARY KEY, \"v\" VARCHAR(20))");
+            st.execute("CREATE TABLE \"Orders_Ambiguous\" (\"id\" BIGINT PRIMARY KEY, \"v\" VARCHAR(20))");
+        }
+
+        int exit = execute(DM_CASE_SENSITIVE, table);
+
+        String md = Files.readString(outDir.resolve("report.md"));
+        assertEquals(1, exit, md);
+        assertTrue(md.contains("| " + table + " | 失败：目标端表 orders_ambiguous 按名称不区分大小写匹配到多张表"), md);
+        assertTrue(md.contains("ORDERS_AMBIGUOUS") && md.contains("Orders_Ambiguous"), md);
     }
 
     /**

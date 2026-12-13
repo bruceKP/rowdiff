@@ -151,11 +151,11 @@ class CliEndToEndIT {
     }
 
     /**
-     * 两端的主键列名对不上（源端主键是 id、目标端主键是 order_no，目标端也没有 id 列）：这张表比对不了，
-     * 状态 FAILED，原因写明是哪一端缺主键列；同一批里其余的表照常比对。
+     * 两端的主键列名不同（源端主键是 id、目标端主键是 order_no）：这张表比对不了，状态 FAILED，
+     * 原因写明两端的主键列名；同一批里其余的表照常比对。
      */
     @Test
-    void primaryKeyColumnMissingOnOneSideFailsOnlyThatTable() throws Exception {
+    void primaryKeyColumnsWithDifferentNamesFailOnlyThatTable() throws Exception {
         String table = "pk_mismatch";
         createTable(SOURCE, table, "id BIGINT PRIMARY KEY, v VARCHAR(20)");
         createTable(TARGET, table, "order_no BIGINT PRIMARY KEY, v VARCHAR(20)");
@@ -168,37 +168,95 @@ class CliEndToEndIT {
 
         String md = Files.readString(outDir.resolve("report.md"));
         assertEquals(1, exit[0], md);
-        assertTrue(stdout.contains(table + "：失败（"), stdout);
-        assertTrue(stdout.contains("目标端缺主键列 id"), stdout);
-        assertTrue(stdout.contains("源端缺主键列 order_no"), stdout);
+        String reason = "表 pk_mismatch 两端主键列不同：源端 id，目标端 order_no";
+        assertTrue(stdout.contains(table + "：失败（" + reason + "）"), stdout);
+        assertTrue(md.contains("| " + table + " | 失败：" + reason + " |"), md);
         assertTrue(md.contains("| " + present + " | 一致 | 5000 | 5000 | 0 | 0 |"), md);
     }
 
-    /** 表存在但没有主键：仍按原样报「无主键」（与缺表区分开），整体执行失败返回 2。 */
+    /**
+     * 表存在但没有主键：只把这一张表标为失败，原因写明是哪一端的表没有主键；
+     * 同一批里正常的表照常完成比对并生成报告。
+     */
     @Test
-    void tableWithoutPrimaryKeyIsNotReportedAsMissing() throws Exception {
+    void tableWithoutPrimaryKeyFailsOnlyThatTable() throws Exception {
         String table = "no_pk";
         createTable(table, "id BIGINT, v VARCHAR(20)");
+        String present = "orders_present";
+        seed(SOURCE, present, 0.0);
+        seed(TARGET, present, 0.0);
 
         int[] exit = new int[1];
-        String stderr = captureStderr(() -> exit[0] = CliMain.execute(args(table)));
+        String stdout = captureStdout(() -> exit[0] = CliMain.execute(args(table, present)));
 
-        assertEquals(2, exit[0]);
-        assertTrue(stderr.contains("无主键"), stderr);
-        assertFalse(stderr.contains("不存在"), "表存在时不该报成缺表：" + stderr);
+        String md = Files.readString(outDir.resolve("report.md"));
+        assertEquals(1, exit[0], md);
+        assertTrue(stdout.contains(table + "：失败（源端表 no_pk 无主键"), stdout);
+        assertTrue(md.contains("| " + table + " | 失败：源端表 no_pk 无主键"), md);
+        assertTrue(md.contains("目标端表 no_pk 无主键"), md);
+        assertTrue(md.contains("| " + present + " | 一致 | 5000 | 5000 | 0 | 0 |"), md);
     }
 
-    /** 表存在但主键由多列组成：报「复合主键」，不与缺表混淆。 */
+    /** 只有目标端的表没有主键（源端的表有）：这张表失败，原因写明是目标端的表。 */
     @Test
-    void tableWithCompositePrimaryKeyIsNotReportedAsMissing() throws Exception {
-        String table = "composite_pk";
-        createTable(table, "a BIGINT, b BIGINT, v VARCHAR(20), PRIMARY KEY (a, b)");
+    void tableWithoutPrimaryKeyOnTargetOnlyNamesTheTargetSide() throws Exception {
+        String table = "no_pk_target";
+        createTable(SOURCE, table, "id BIGINT PRIMARY KEY, v VARCHAR(20)");
+        createTable(TARGET, table, "id BIGINT, v VARCHAR(20)");
 
         int[] exit = new int[1];
-        String stderr = captureStderr(() -> exit[0] = CliMain.execute(args(table)));
+        String stdout = captureStdout(() -> exit[0] = CliMain.execute(args(table)));
 
-        assertEquals(2, exit[0]);
-        assertTrue(stderr.contains("复合主键"), stderr);
+        assertEquals(1, exit[0], stdout);
+        assertTrue(stdout.contains(table + "：失败（目标端表 no_pk_target 无主键"), stdout);
+        assertFalse(stdout.contains("源端表"), stdout);
+    }
+
+    /** 表存在但主键由多列组成：这张表失败并写明原因，同一批里其余的表照常比对。 */
+    @Test
+    void tableWithCompositePrimaryKeyFailsOnlyThatTable() throws Exception {
+        String table = "composite_pk";
+        createTable(table, "a BIGINT, b BIGINT, v VARCHAR(20), PRIMARY KEY (a, b)");
+        String present = "orders_present";
+        seed(SOURCE, present, 0.0);
+        seed(TARGET, present, 0.0);
+
+        int exit = CliMain.execute(args(table, present));
+
+        String md = Files.readString(outDir.resolve("report.md"));
+        assertEquals(1, exit, md);
+        assertTrue(md.contains("| " + table + " | 失败：源端表 composite_pk 主键为复合主键"), md);
+        assertTrue(md.contains("| " + present + " | 一致 | 5000 | 5000 | 0 | 0 |"), md);
+    }
+
+    /**
+     * 先确认表是否存在，再检查主键：源端缺表，而目标端的同名表又没有主键时，报的应该是缺表，不是无主键。
+     */
+    @Test
+    void missingTableIsReportedBeforePrimaryKeyProblems() throws Exception {
+        String table = "only_target_no_pk";
+        createTable(TARGET, table, "id BIGINT, v VARCHAR(20)");
+
+        int[] exit = new int[1];
+        String stdout = captureStdout(() -> exit[0] = CliMain.execute(args(table)));
+
+        assertEquals(1, exit[0], stdout);
+        assertTrue(stdout.contains(table + "：表缺失（源端不存在）"), stdout);
+        assertFalse(stdout.contains("无主键"), stdout);
+    }
+
+    /** 请求的表名与库里的某张表逐字相同时，即使还有一张只差大小写的表，也按逐字相同的那一张比对。 */
+    @Test
+    void tableNameMatchingExactlyIsUsedEvenWhenAnotherDiffersOnlyByCase() throws Exception {
+        String exact = "orders_exact";
+        createTable(exact, "id BIGINT PRIMARY KEY, v VARCHAR(20)");
+        createTable("Orders_Exact", "id BIGINT PRIMARY KEY, v VARCHAR(20)");
+
+        int exit = CliMain.execute(args(exact));
+
+        String md = Files.readString(outDir.resolve("report.md"));
+        assertEquals(0, exit, md);
+        assertTrue(md.contains("| " + exact + " | 一致 | 0 | 0 | 0 | 0 |"), md);
     }
 
     /** 两端各建一张同定义的表（columnDefinitions 为列定义，不含外层括号）。 */
@@ -271,19 +329,6 @@ class CliEndToEndIT {
             action.getAsInt();
         } finally {
             System.setOut(original);
-        }
-        return buffer.toString(StandardCharsets.UTF_8);
-    }
-
-    /** 捕获错误输出，供断言失败原因点名表名使用。 */
-    private static String captureStderr(IntSupplier action) {
-        PrintStream original = System.err;
-        ByteArrayOutputStream buffer = new ByteArrayOutputStream();
-        System.setErr(new PrintStream(buffer, true, StandardCharsets.UTF_8));
-        try {
-            action.getAsInt();
-        } finally {
-            System.setErr(original);
         }
         return buffer.toString(StandardCharsets.UTF_8);
     }
