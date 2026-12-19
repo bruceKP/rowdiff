@@ -33,8 +33,13 @@ public final class DemoDataGenerator {
         double rate = Double.parseDouble(arg(args, "--diff-rate", "0"));
         try (Connection conn = open(url, user, pass)) {
             Dialect dialect = Dialects.of(url);
-            seed(conn, dialect, "orders", 10, 42, rows, rate);
+            seed(conn, dialect, tableArg(args), 10, 42, rows, rate);
         }
+    }
+
+    /** 命令行的 --table：选表名，不给时是 orders（基准用它区分多张同结构的表）。 */
+    static String tableArg(String[] args) {
+        return arg(args, "--table", "orders");
     }
 
     static Connection open(String url, String user, String pass) throws Exception {
