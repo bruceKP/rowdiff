@@ -59,7 +59,7 @@ public final class RowDiffer {
         List<ColumnDiff> diffs = new ArrayList<>();
         for (int i = 0; i < spec.columns().size(); i++) {
             ColumnSpec col = spec.columns().get(i);
-            if (opts.ignoredColumns().contains(col.name().toLowerCase())) continue;
+            if (opts.ignores(col.name())) continue;
             Object sv = s.values().get(i), tv = t.values().get(i);
             String sn = normalizer.normalize(sv, col, opts);
             String tn = normalizer.normalize(tv, col, opts);

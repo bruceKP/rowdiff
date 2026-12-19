@@ -2,15 +2,19 @@ package io.github.brucekp.rowdiff;
 
 import io.github.brucekp.rowdiff.cli.RowdiffCommand;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import picocli.CommandLine;
 
 import java.io.ByteArrayOutputStream;
 import java.io.PrintStream;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.function.IntSupplier;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class CliSmokeTest {
 
@@ -56,6 +60,46 @@ class CliSmokeTest {
         String limitMessage = captureStderr(() -> CliMain.execute(with(base, "--max-connections", "-3")));
         assertEquals("执行失败：--max-connections 必须大于 0，当前 -3", limitMessage.trim());
     }
+
+    /** --max-detail 小于 1 时报参数错误并返回 2，不会去连接数据库。 */
+    @Test
+    void nonPositiveMaxDetailExitsTwo() {
+        String message = captureStderr(() -> CliMain.execute(with(UNREACHABLE, "--max-detail", "0")));
+
+        assertEquals("执行失败：--max-detail 必须大于 0，当前 0", lastLine(message));
+    }
+
+    /** 输出目录建不出来（上级路径是一个文件）：立即返回 2 并说明是 --out 的问题，没有先去连数据库。 */
+    @Test
+    void unusableOutputDirectoryExitsTwoBeforeConnecting(@TempDir Path dir) throws Exception {
+        Path file = Files.writeString(dir.resolve("not-a-directory"), "x");
+
+        String message = captureStderr(
+                () -> CliMain.execute(with(UNREACHABLE, "--out", file.resolve("reports").toString())));
+
+        assertTrue(lastLine(message).startsWith("执行失败：--out 无法创建输出目录 "), message);
+    }
+
+    /** 控制台的错误提示里也可能原样带着连接地址（如不支持的地址写法）：密码同样遮掉。 */
+    @Test
+    void passwordInConnectionUrlIsMaskedInConsoleError(@TempDir Path dir) {
+        String[] args = {"--source-url", "mysql://root:s3cret-pw@src:3306/demo?password=param-pw",
+                "--target-url", "jdbc:mysql://localhost/target", "-t", "orders", "--out", dir.toString()};
+
+        String message = captureStderr(() -> CliMain.execute(args));
+
+        assertEquals("执行失败：不支持的数据库 JDBC URL: mysql://root:****@src:3306/demo?password=****",
+                lastLine(message));
+    }
+
+    /** 错误输出的最后一行（前面可能夹着测试环境自己打到 stderr 的告警）。 */
+    private static String lastLine(String stderr) {
+        return stderr.lines().reduce("", (previous, line) -> line);
+    }
+
+    /** 数据库连不上的基础参数：参数校验的用例用它们证明报错发生在连接数据库之前。 */
+    private static final String[] UNREACHABLE = {"--source-url", "jdbc:mysql://localhost:1/none",
+            "--target-url", "jdbc:mysql://localhost:1/none", "-t", "orders"};
 
     private static String[] with(String[] base, String... extra) {
         String[] args = Arrays.copyOf(base, base.length + extra.length);

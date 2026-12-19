@@ -59,14 +59,20 @@ public final class CompareEngine {
     private TableResult compareTable(TablePair table, Dialect sourceDialect, Dialect targetDialect,
                                      ConnectionFactory sourceFactory, ConnectionFactory targetFactory,
                                      CompareOptions opts, ProgressSink sink, Semaphore connLimit) {
+        TableResult result = null;
         try (Connection source = sourceFactory.open(); Connection target = targetFactory.open()) {
-            return new TableComparator(chunkSize).compare(table, sourceDialect, source, targetDialect, target,
+            result = new TableComparator(chunkSize).compare(table, sourceDialect, source, targetDialect, target,
                     opts, sink, connLimit);
         } catch (Exception e) {
-            // 走到这里的只有比对之外的失败（如连接打不开）：比对过程中的失败已由 TableComparator 记为本表的结果
-            return TableResult.notCompared(table.table(), TableStatus.FAILED,
-                    e.getMessage() == null ? e.toString() : e.getMessage());
+            // 还没有结果就出了异常：比对之外的失败（如连接打不开），只把本表标成 FAILED。
+            // 比对过程中的失败已由 TableComparator 记为本表的结果，不会走到这里
+            if (result == null) {
+                result = TableResult.notCompared(table.table(), TableStatus.FAILED,
+                        e.getMessage() == null ? e.toString() : e.getMessage());
+            }
+            // 已有结果：异常来自比对成功之后关闭连接，不改写这张表的结果
         }
+        return result;
     }
 
     private static TableResult await(Future<TableResult> future) throws Exception {

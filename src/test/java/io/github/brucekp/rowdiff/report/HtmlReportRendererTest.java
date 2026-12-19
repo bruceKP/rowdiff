@@ -287,13 +287,41 @@ class HtmlReportRendererTest {
         String runInfo = HtmlReportParsing.runInfoText(report);
         assertTrue(runInfo.contains("源库：jdbc:mysql://root:****@src:3306/demo?useSSL=false&password=****"), runInfo);
         assertTrue(runInfo.contains("目标库：jdbc:dm://tgt:5236?user=SYSDBA&Password=****&schema=DEMO"), runInfo);
-        assertTrue(HtmlReportParsing.embeddedJson(report).contains("password=****"), html);
+        // 嵌入的 JSON 里两端的连接地址也都遮掉了（JSON 里的 & 写成了 \u0026）
+        String json = HtmlReportParsing.embeddedJson(report);
+        assertTrue(json.contains("jdbc:mysql://root:****@src:3306/demo?useSSL=false\\u0026password=****"), json);
+        assertTrue(json.contains("jdbc:dm://tgt:5236?user=SYSDBA\\u0026Password=****\\u0026schema=DEMO"), json);
         // 不带密码的地址原样显示：地址里只有用户名，或者查询参数里恰好有 @ 时，不能误当成密码去遮
         RunInfo plain = new RunInfo(1L, 2L, 5000, "jdbc:mysql://root@src:3306/demo", "jdbc:dm://tgt:5236?a=b@c.com",
                 "/tmp/out/report.md");
         String plainRunInfo = HtmlReportParsing.runInfoText(HtmlReportParsing.parse(render(new ReportModel(plain, List.of()))));
         assertTrue(plainRunInfo.contains("源库：jdbc:mysql://root@src:3306/demo"), plainRunInfo);
         assertTrue(plainRunInfo.contains("目标库：jdbc:dm://tgt:5236?a=b@c.com"), plainRunInfo);
+    }
+
+    /** 错误信息里带着的连接地址同样遮掉密码：表级状态格里与嵌入的 JSON 里都看不到密码。 */
+    @Test
+    void masksPasswordsInErrorMessages() throws Exception {
+        String url = "jdbc:mysql://root:pw-s3cret@src:3306/demo?password=param-s3cret";
+        ReportModel model = new ReportModel(RUN_INFO, List.of(
+                new TableReport("broken", TableStatus.FAILED, -1, -1, -1, 0, "连接失败：" + url, List.of(), false, 0),
+                new TableReport("gone", TableStatus.MISSING_TABLE, -1, -1, -1, 0, "目标端 " + url + " 不存在",
+                        List.of(), false, 0)));
+
+        String html = render(model);
+
+        for (String secret : List.of("pw-s3cret", "param-s3cret")) {
+            assertFalse(html.contains(secret), "密码 " + secret + " 出现在报告里：" + html);
+        }
+        String masked = "jdbc:mysql://root:****@src:3306/demo?password=****";
+        Document report = HtmlReportParsing.parse(html);
+        assertEquals("失败：连接失败：" + masked, HtmlReportParsing.rowCells(report, "broken").get(1), html);
+        // 地址在句子中间时，password= 的值一直取到串尾，后面的文字跟着一起被遮掉：宁多遮，不漏遮（括号是模板加的）
+        assertEquals("表缺失（目标端 " + masked + "）", HtmlReportParsing.rowCells(report, "gone").get(1), html);
+        // 页内脚本展开明细、显示状态用的也是这一段 JSON
+        String json = HtmlReportParsing.embeddedJson(report);
+        assertTrue(json.contains("连接失败：" + masked), json);
+        assertTrue(json.contains("目标端 " + masked), json);
     }
 
     private static int countOf(String text, String part) {

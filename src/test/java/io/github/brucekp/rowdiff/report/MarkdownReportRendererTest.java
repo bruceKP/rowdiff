@@ -152,4 +152,42 @@ class MarkdownReportRendererTest {
 
         assertFalse(md.contains("差异明细"), md);
     }
+
+    /** 没有比对过的表（缺表、失败）：行数与不一致块显示破折号，不显示 -1 占位值（与 HTML 报告一致）。 */
+    @Test
+    void uncomparedTablesShowDashInsteadOfPlaceholderValues() {
+        TableReport missing = new TableReport("gone", TableStatus.MISSING_TABLE,
+                -1, -1, -1, 0, "源端不存在", List.of(), false, 0);
+        TableReport failed = new TableReport("broken", TableStatus.FAILED,
+                -1, -1, -1, 0, "连接超时", List.of(), false, 0);
+
+        String md = new MarkdownReportRenderer()
+                .render(new ReportModel(RUN_INFO, List.of(missing, failed)));
+
+        assertTrue(md.contains("| gone | 表缺失 | — | — | — | 0 |\n"), md);
+        assertTrue(md.contains("| broken | 失败：连接超时 | — | — | — | 0 |\n"), md);
+    }
+
+    /**
+     * 连接地址里可能带着密码，写出前遮掉：password= 参数的值，以及 //用户名:密码@主机 里的密码。
+     * 失败原因里带着的连接地址同样要遮，报告里不能出现密码。
+     */
+    @Test
+    void masksPasswordsInConnectionUrlsAndErrorMessages() {
+        RunInfo info = new RunInfo(1_760_000_000_000L, 1234L, 5000,
+                "jdbc:mysql://root:pw-s3cret@src:3306/demo?useSSL=false&password=param-s3cret",
+                "jdbc:dm://tgt:5236?user=SYSDBA&Password=dm-s3cret&schema=DEMO", "/tmp/out/report.md");
+        TableReport failed = new TableReport("broken", TableStatus.FAILED, -1, -1, -1, 0,
+                "连接失败：jdbc:mysql://app:app-pw@replica:3307/orders?password=app-param-pw", List.of(), false, 0);
+
+        String md = new MarkdownReportRenderer().render(new ReportModel(info, List.of(failed)));
+
+        for (String secret : List.of("pw-s3cret", "param-s3cret", "dm-s3cret", "app-pw", "app-param-pw")) {
+            assertFalse(md.contains(secret), "密码 " + secret + " 出现在报告里：" + md);
+        }
+        // 两端的连接地址写在同一行
+        assertTrue(md.contains("- 源库：jdbc:mysql://root:****@src:3306/demo?useSSL=false&password=****"
+                + " / 目标库：jdbc:dm://tgt:5236?user=SYSDBA&Password=****&schema=DEMO\n"), md);
+        assertTrue(md.contains("| broken | 失败：连接失败：jdbc:mysql://app:****@replica:3307/orders?password=**** |"), md);
+    }
 }

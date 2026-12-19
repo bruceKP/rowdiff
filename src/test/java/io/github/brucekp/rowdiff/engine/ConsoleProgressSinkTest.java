@@ -78,6 +78,14 @@ class ConsoleProgressSinkTest {
                 "[2/2] 表 customers：失败（连接被拒绝）"), lines());
     }
 
+    /** 失败的表没有原因时写未知错误，不输出 null。 */
+    @Test
+    void failedTableWithoutReasonShowsUnknownError() {
+        sink.finished("orders", result("orders", TableStatus.FAILED, -1, -1, -1, null));
+
+        assertEquals(List.of("[1/2] 表 orders：失败（未知错误）"), lines());
+    }
+
     private static TableResult result(String table, TableStatus status, long sourceRows, long targetRows,
                                       long mismatchedChunks, String error) {
         return new TableResult(table, status, sourceRows, targetRows, mismatchedChunks,

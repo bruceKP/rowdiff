@@ -1,8 +1,10 @@
 package io.github.brucekp.rowdiff.engine;
 
 import io.github.brucekp.rowdiff.demo.DemoDataGenerator;
+import io.github.brucekp.rowdiff.dialect.Dialect;
 import io.github.brucekp.rowdiff.dialect.Dialects;
 import io.github.brucekp.rowdiff.dialect.MysqlDialect;
+import io.github.brucekp.rowdiff.engine.Support.ConnectionFactory;
 import io.github.brucekp.rowdiff.model.DiffType;
 import io.github.brucekp.rowdiff.model.NormalizeOptions;
 import io.github.brucekp.rowdiff.model.RowDiff;
@@ -12,6 +14,8 @@ import org.testcontainers.containers.MySQLContainer;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 
+import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Proxy;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.ResultSet;
@@ -304,6 +308,65 @@ class TableComparatorIT {
         assertEquals(TableStatus.CONSISTENT, result.status());
         assertEquals(1, sink.finishedCalls);
         assertEquals(TableStatus.CONSISTENT, sink.lastStatus);
+    }
+
+    // ---- 引擎层：连接打不开只把本表标成失败；比对成功后关不掉连接不改写结果 ----
+
+    /** 比对成功之后关闭连接出错：这张表的结果照常保留（一致），不改写成失败。 */
+    @Test
+    void closeFailureAfterCompareKeepsTheTableResult() throws Exception {
+        List<TablePair> tables = loadIdenticalTables();
+
+        List<TableResult> results = new CompareEngine(KEYS_CHUNK, 1, 2).run(tables, mysql(), mysql(),
+                failingClose(MYSQL), failingClose(MYSQL2), CompareOptions.DEFAULT, ProgressSink.noop());
+
+        assertEquals(1, results.size());
+        assertEquals(TableStatus.CONSISTENT, results.get(0).status(), results.get(0).summary());
+    }
+
+    /** 连接打不开（比对之外的失败）：只把这一张表标成失败并写明原因。 */
+    @Test
+    void connectionThatCannotBeOpenedFailsOnlyThatTable() throws Exception {
+        List<TablePair> tables = loadIdenticalTables();
+
+        List<TableResult> results = new CompareEngine(KEYS_CHUNK, 1, 2).run(tables, mysql(), mysql(),
+                () -> { throw new SQLException("连接被拒绝（模拟）"); }, () -> conn(MYSQL2),
+                CompareOptions.DEFAULT, ProgressSink.noop());
+
+        assertEquals(1, results.size());
+        assertEquals(TableStatus.FAILED, results.get(0).status());
+        assertEquals("连接被拒绝（模拟）", results.get(0).error());
+    }
+
+    /** 两端各造一张相同的 gaps 表（30 行）并加载比对规格；加载用的连接随用随关。 */
+    private List<TablePair> loadIdenticalTables() throws Exception {
+        try (Connection source = conn(MYSQL); Connection target = conn(MYSQL2)) {
+            seedKeys(source, spacedIds(30));
+            seedKeys(target, spacedIds(30));
+            return List.of(loadPair(source, target, KEYS_TABLE));
+        }
+    }
+
+    private static Dialect mysql() {
+        return Dialects.of(MYSQL.getJdbcUrl());
+    }
+
+    /** 打开真实连接并包一层代理：close() 抛异常，其余方法原样转给真实连接。 */
+    private ConnectionFactory failingClose(MySQLContainer<?> container) {
+        return () -> {
+            Connection real = conn(container);
+            return (Connection) Proxy.newProxyInstance(Connection.class.getClassLoader(),
+                    new Class<?>[]{Connection.class}, (proxy, method, args) -> {
+                        if (method.getName().equals("close")) {
+                            throw new SQLException("关闭连接失败（模拟）");
+                        }
+                        try {
+                            return method.invoke(real, args);
+                        } catch (InvocationTargetException e) {
+                            throw e.getCause();
+                        }
+                    });
+        };
     }
 
     /** 断言：表判为不一致，差异明细恰好是给定类型、给定主键的行，差异行数等于主键个数。 */

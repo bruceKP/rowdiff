@@ -14,7 +14,7 @@ import java.util.List;
  * 长度前缀取列名 UTF-8 字节数（bytes.length，兼容中文列名）；value 先经
  * {@link ValueNormalizer} 规范化再 hex 编码——hex 字符集不含 ':'，值无法吞掉
  * 后续帧的 `len:` 前缀，杜绝列拼接歧义；present 位区分 null 与 "null"
- * 字符串（spec §6.2 D1）。
+ * 字符串（spec §6.2 D1）。忽略名单里的列不入帧（与差异明细跳过忽略列的口径一致）。
  */
 public final class RowHasher {
 
@@ -24,6 +24,7 @@ public final class RowHasher {
         MessageDigest md = sha256();
         for (int i = 0; i < cols.size(); i++) {
             ColumnSpec col = cols.get(i);
+            if (opts.ignores(col.name())) continue;
             byte[] name = col.name().getBytes(StandardCharsets.UTF_8);
             md.update(String.valueOf(name.length).getBytes(StandardCharsets.US_ASCII));
             md.update((byte) ':');

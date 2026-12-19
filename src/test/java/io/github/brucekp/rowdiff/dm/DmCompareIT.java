@@ -21,6 +21,7 @@ import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 
 import java.math.BigDecimal;
+import java.net.UnknownHostException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.sql.Connection;
@@ -40,6 +41,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -263,6 +265,7 @@ class DmCompareIT {
      * 场景 7（只在大小写敏感实例上）：表名匹配到多张表。同一个 schema 里有 ORDERS_AMBIGUOUS 和 Orders_Ambiguous
      * 两张只有大小写不同的表，用小写名字 orders_ambiguous 请求时无法确定是哪一张。
      * 这张表应记为失败并写明匹配到多张表，整次运行照常产出报告（MySQL 一侧的表是正常的）。
+     * 有表失败、且没有任何表不一致或缺表：退出码 2。
      */
     @Test
     void ambiguousTableNameOnDamengFailsOnlyThatTable() throws Exception {
@@ -282,9 +285,99 @@ class DmCompareIT {
         int exit = execute(DM_CASE_SENSITIVE, table);
 
         String md = Files.readString(outDir.resolve("report.md"));
-        assertEquals(1, exit, md);
+        assertEquals(2, exit, md);
         assertTrue(md.contains("| " + table + " | 失败：目标端表 orders_ambiguous 按名称不区分大小写匹配到多张表"), md);
         assertTrue(md.contains("ORDERS_AMBIGUOUS") && md.contains("Orders_Ambiguous"), md);
+    }
+
+    /**
+     * 场景 8：大对象列默认跳过（两端视为相同），--include-lob 打开后参与比对，明细定位到这一列。
+     * 达梦驱动对 BLOB/CLOB 列取出来的是 LOB 对象而不是 byte[]/String，取数时要先取成内容；
+     * 正向（源 MySQL）和反向（源达梦）都要成立。
+     */
+    @ParameterizedTest(name = "[{index}] dm={0} caseSensitive={1}")
+    @MethodSource("dmInstances")
+    void lobColumnsAreSkippedUntilIncluded(String dmUrl, String caseSensitive) throws Exception {
+        assertCaseSensitiveMode(dmUrl, caseSensitive);
+        String table = "lob_dm";
+        seedLobMysql(table);
+        seedLobDm(dmUrl, table);
+
+        assertEquals(0, execute(dmUrl, table), "两端相同，开关关着：" + reportText());
+        assertEquals(0, execute(dmUrl, table, "--include-lob"), "两端相同，开关打开：" + reportText());
+
+        try (Connection conn = dmConnection(dmUrl); PreparedStatement ps = conn.prepareStatement(
+                "UPDATE \"" + table + "\" SET \"data\" = ?, \"note\" = ? WHERE \"id\" = 2")) {
+            ps.setBytes(1, new byte[]{(byte) 0xFF, (byte) 0xFE});
+            ps.setString(2, "changed");
+            assertEquals(1, ps.executeUpdate(), "应恰好改动一行");
+        }
+        assertEquals(0, execute(dmUrl, table), "只在大对象列上有差异，开关关着：" + reportText());
+        assertEquals(1, execute(dmUrl, table, "--include-lob"), reportText());
+        String md = reportText();
+        assertTrue(md.contains("| MISMATCH | 2 | data | 0a0b | fffe |"), md);
+        assertTrue(md.contains("| MISMATCH | 2 | note | text-2 | changed |"), md);
+
+        // 反向：达梦是源端，明细里的源值与目标值对调（源端是改过的那一侧）
+        assertEquals(0, executeReverse(dmUrl, table), "反向，开关关着：" + reportText());
+        assertEquals(1, executeReverse(dmUrl, table, "--include-lob"), reportText());
+        md = reportText();
+        assertTrue(md.contains("| MISMATCH | 2 | data | fffe | 0a0b |"), md);
+        assertTrue(md.contains("| MISMATCH | 2 | note | changed | text-2 |"), md);
+    }
+
+    /**
+     * 场景 9：两端的列类型不同——MySQL 是 VARCHAR、达梦是 CLOB（长字段迁移时常见的映射）。
+     * 比对按源端的列定义算，这一列不是大对象、参与比对：达梦取回的 LOB 对象要先取成内容再比，两端相同应判一致，
+     * 与大对象开关无关。
+     */
+    @ParameterizedTest(name = "[{index}] dm={0} caseSensitive={1}")
+    @MethodSource("dmInstances")
+    void damengLobObjectIsReadAsContentWhenTheComparedColumnIsNotALob(String dmUrl, String caseSensitive)
+            throws Exception {
+        assertCaseSensitiveMode(dmUrl, caseSensitive);
+        String table = "varchar_vs_clob";
+        this.dmUrl = dmUrl;
+        dmTables.add(table);
+        try (Connection conn = DriverManager.getConnection(
+                MYSQL.getJdbcUrl(), MYSQL.getUsername(), MYSQL.getPassword());
+             Statement st = conn.createStatement()) {
+            st.execute("DROP TABLE IF EXISTS " + table);
+            st.execute("CREATE TABLE " + table + " (id BIGINT PRIMARY KEY, v VARCHAR(500))");
+            st.execute("INSERT INTO " + table + " VALUES (1, 'same text'), (2, NULL)");
+        }
+        try (Connection conn = dmConnection(dmUrl); Statement st = conn.createStatement()) {
+            st.execute("DROP TABLE IF EXISTS \"" + table + "\"");
+            st.execute("CREATE TABLE \"" + table + "\" (\"id\" BIGINT PRIMARY KEY, \"v\" CLOB)");
+            try (PreparedStatement ps = conn.prepareStatement("INSERT INTO \"" + table + "\" VALUES (?, ?)")) {
+                ps.setInt(1, 1);
+                ps.setString(2, "same text");
+                ps.executeUpdate();
+                ps.setInt(1, 2);
+                ps.setNull(2, Types.CLOB);
+                ps.executeUpdate();
+            }
+        }
+
+        assertEquals(0, execute(dmUrl, table), reportText());
+        assertEquals(0, execute(dmUrl, table, "--include-lob"), reportText());
+    }
+
+    /**
+     * 达梦驱动不接受「用户名/密码@主机」写法的连接地址：斜杠前的部分被当成主机名（这里按主机名 SYSDBA 去解析）。
+     * 所以遮盖连接地址里的密码时不需要处理这种写法。驱动若在升级后开始接受它，这里会失败，提醒把这种写法也遮掉。
+     */
+    @Test
+    void damengRejectsUserPasswordHostUrlForm() {
+        SQLException e = assertThrows(SQLException.class,
+                () -> DriverManager.getConnection("jdbc:dm://SYSDBA/SYSDBA@localhost:5236", DM_USER, DM_PASS));
+
+        Throwable root = e;
+        while (root.getCause() != null) {
+            root = root.getCause();
+        }
+        assertInstanceOf(UnknownHostException.class, root, e.toString());
+        assertEquals("SYSDBA", root.getMessage(), e.toString());
     }
 
     /**
@@ -336,8 +429,8 @@ class DmCompareIT {
         return chunks;
     }
 
-    private int execute(String dmUrl, String table) {
-        return CliMain.execute(
+    private int execute(String dmUrl, String table, String... extraOptions) {
+        List<String> args = new ArrayList<>(List.of(
                 "--source-url", MYSQL.getJdbcUrl(),
                 "--source-user", MYSQL.getUsername(),
                 "--source-pass", MYSQL.getPassword(),
@@ -345,12 +438,14 @@ class DmCompareIT {
                 "--target-user", DM_USER,
                 "--target-pass", DM_PASS,
                 "-t", table,
-                "--out", outDir.toString());
+                "--out", outDir.toString()));
+        args.addAll(List.of(extraOptions));
+        return CliMain.execute(args.toArray(String[]::new));
     }
 
-    /** 反方向：源端达梦、目标端 MySQL。 */
-    private int executeReverse(String dmUrl, String table) {
-        return CliMain.execute(
+    /** 反方向：源端达梦、目标端 MySQL。extraOptions 追加在末尾（如 --include-lob）。 */
+    private int executeReverse(String dmUrl, String table, String... extraOptions) {
+        List<String> args = new ArrayList<>(List.of(
                 "--source-url", dmUrl,
                 "--source-user", DM_USER,
                 "--source-pass", DM_PASS,
@@ -358,7 +453,59 @@ class DmCompareIT {
                 "--target-user", MYSQL.getUsername(),
                 "--target-pass", MYSQL.getPassword(),
                 "-t", table,
-                "--out", outDir.toString());
+                "--out", outDir.toString()));
+        args.addAll(List.of(extraOptions));
+        return CliMain.execute(args.toArray(String[]::new));
+    }
+
+    /** 这一次运行的 Markdown 报告；没有生成时返回一句说明（随断言消息输出，便于看出表为什么失败）。 */
+    private String reportText() throws Exception {
+        Path report = outDir.resolve("report.md");
+        return Files.exists(report) ? Files.readString(report) : "<未生成报告>";
+    }
+
+    /** MySQL 一侧造一张含大对象列的表（3 行）：data 是 BLOB，note 是 TEXT。 */
+    private static void seedLobMysql(String table) throws Exception {
+        try (Connection conn = DriverManager.getConnection(
+                MYSQL.getJdbcUrl(), MYSQL.getUsername(), MYSQL.getPassword());
+             Statement st = conn.createStatement()) {
+            st.execute("DROP TABLE IF EXISTS " + table);
+            st.execute("CREATE TABLE " + table + " (id BIGINT PRIMARY KEY, data BLOB, note TEXT)");
+            st.execute("INSERT INTO " + table + " VALUES (1, X'010203', 'text-1'), (2, X'0A0B', 'text-2'), (3, NULL, NULL)");
+        }
+    }
+
+    /**
+     * 达梦一侧造同名同数据的表：标识符加引号，列名存成小写，与 MySQL 一侧一致；data 是 BLOB，note 是 CLOB。
+     * 达梦驱动在 prepare 时就解析表名，插入语句必须在建表之后再准备。
+     */
+    private void seedLobDm(String dmUrl, String table) throws Exception {
+        this.dmUrl = dmUrl;
+        dmTables.add(table);
+        try (Connection conn = dmConnection(dmUrl); Statement st = conn.createStatement()) {
+            st.execute("DROP TABLE IF EXISTS \"" + table + "\"");
+            st.execute("CREATE TABLE \"" + table + "\" (\"id\" BIGINT PRIMARY KEY, \"data\" BLOB, \"note\" CLOB)");
+            try (PreparedStatement ps = conn.prepareStatement("INSERT INTO \"" + table + "\" VALUES (?, ?, ?)")) {
+                insertLobRow(ps, 1, new byte[]{1, 2, 3}, "text-1");
+                insertLobRow(ps, 2, new byte[]{0x0A, 0x0B}, "text-2");
+                insertLobRow(ps, 3, null, null);
+            }
+        }
+    }
+
+    private static void insertLobRow(PreparedStatement ps, int id, byte[] data, String note) throws SQLException {
+        ps.setInt(1, id);
+        if (data == null) {
+            ps.setNull(2, Types.BLOB);
+        } else {
+            ps.setBytes(2, data);
+        }
+        if (note == null) {
+            ps.setNull(3, Types.CLOB);
+        } else {
+            ps.setString(3, note);
+        }
+        ps.executeUpdate();
     }
 
     private static void seedMysql(String table, double diffRate) throws Exception {

@@ -6,6 +6,7 @@ import io.github.brucekp.rowdiff.dialect.Dialects;
 import io.github.brucekp.rowdiff.engine.CompareEngine;
 import io.github.brucekp.rowdiff.engine.ConsoleProgressSink;
 import io.github.brucekp.rowdiff.engine.MetaLoader;
+import io.github.brucekp.rowdiff.engine.ProgressSink;
 import io.github.brucekp.rowdiff.engine.Support.CompareOptions;
 import io.github.brucekp.rowdiff.engine.Support.ConnectionFactory;
 import io.github.brucekp.rowdiff.engine.Support.DriverManagerConnectionFactory;
@@ -18,24 +19,30 @@ import io.github.brucekp.rowdiff.model.RunInfo;
 import io.github.brucekp.rowdiff.model.TableSpec;
 import io.github.brucekp.rowdiff.report.HtmlReportRenderer;
 import io.github.brucekp.rowdiff.report.MarkdownReportRenderer;
+import io.github.brucekp.rowdiff.report.PasswordMasker;
 import io.github.brucekp.rowdiff.report.ReportModelBuilder;
 import picocli.CommandLine;
 
+import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
 import java.sql.Connection;
 import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
+import java.util.stream.Collectors;
 
 /**
- * 入口。退出码：0=全一致 / 1=任一表非 CONSISTENT / 2=参数解析、连接或 IO 失败。
+ * 入口。退出码：0=全部一致 / 1=有表不一致或表缺失 / 2=只有表失败，或参数、连接、IO 出错
+ * （按表结果的退出码在 {@link #exitCode}；装配、连接数据库、读写文件出错的 2 由 {@link #run} 直接给出）。
  * 单张表的问题只影响这一张表，其余的表照常比对并生成报告：缺表记为 MISSING_TABLE；
  * 没有主键、主键由多列组成、表名匹配到多张表、两端主键列不同，都记为 FAILED 并写明原因。
- * （T10 将把 FAILED/MISSING_TABLE 的口径收敛为终版。）
  */
 public final class CliMain {
 
@@ -62,12 +69,15 @@ public final class CliMain {
         return commandLine.execute(args);
     }
 
-    /** 执行策略出口：装配、连接或 IO 异常统一归为退出码 2（单张表的元数据问题已在逐表处理时记为该表失败）。 */
+    /**
+     * 执行策略出口：参数、装配、连接或 IO 出错统一归为退出码 2
+     * （单张表的元数据问题已在逐表处理时记为该表失败）。错误提示可能原样带着连接地址，密码遮掉再输出。
+     */
     private static int run(RowdiffCommand command) {
         try {
             return runChecked(command);
         } catch (Exception e) {
-            System.err.println("执行失败：" + (e.getMessage() == null ? e.toString() : e.getMessage()));
+            System.err.println("执行失败：" + PasswordMasker.mask(e.getMessage() == null ? e.toString() : e.getMessage()));
             return 2;
         }
     }
@@ -76,20 +86,26 @@ public final class CliMain {
         requirePositive(command.chunkSize, "--chunk-size");
         requirePositive(command.parallel, "--parallel");
         requirePositive(command.maxConnections, "--max-connections");
-        List<String> tableNames = command.tables.stream().map(String::trim).toList();
+        requirePositive(command.maxDetail, "--max-detail");
+        // 表名去空白、去重：重复的表名每张只比对一次，结果与进度按请求顺序里的第一次出现排列
+        List<String> tableNames = new ArrayList<>(new LinkedHashSet<>(
+                command.tables.stream().map(String::trim).toList()));
         if (tableNames.stream().anyMatch(String::isEmpty)) {
             throw new IllegalArgumentException("--tables 含空表名");
         }
-        long startedAt = System.currentTimeMillis();
-        Path outDir = Path.of(command.outDir);
+        // 输出目录在比对开始之前建好：建不出来立即按参数错误返回，不等比对跑完才报错
+        Path outDir = createOutputDirectory(command.outDir);
         Path reportPath = outDir.resolve("report.md");
+        long startedAt = System.currentTimeMillis();
         Dialect sourceDialect = Dialects.of(command.sourceUrl);
         Dialect targetDialect = Dialects.of(command.targetUrl);
         ConnectionFactory sourceFactory = new DriverManagerConnectionFactory(
                 command.sourceUrl, command.sourceUser, command.sourcePass, sourceDialect.driverClass());
         ConnectionFactory targetFactory = new DriverManagerConnectionFactory(
                 command.targetUrl, command.targetUser, command.targetPass, targetDialect.driverClass());
-        ConsoleProgressSink sink = new ConsoleProgressSink(tableNames);
+        ProgressSink sink = new ConsoleProgressSink(tableNames);
+        NormalizeOptions normalize = new NormalizeOptions(NormalizeOptions.DEFAULT.precision(),
+                ignoredColumns(command.ignoreColumns), command.includeLob);
 
         // 结果按请求顺序排列；能比对的表交给引擎，结果再按位置放回
         List<TableResult> results = new ArrayList<>(Collections.nCopies(tableNames.size(), null));
@@ -121,6 +137,13 @@ public final class CliMain {
                     results.set(i, withoutComparing(table, TableStatus.FAILED, String.join("；", errors), sink));
                     continue;
                 }
+                // 主键用来配对两端的行，不能被忽略：列进了忽略名单按参数错误处理，这时比对还没有开始
+                for (TableSpec side : List.of(sourceSide.spec().orElseThrow(), targetSide.spec().orElseThrow())) {
+                    if (normalize.ignores(side.pk().name())) {
+                        throw new IllegalArgumentException("--ignore-columns 不能包含主键列：表 " + table
+                                + " 的主键列 " + side.pk().name());
+                    }
+                }
                 try {
                     comparable.add(TablePair.align(table, sourceSide.spec().orElseThrow(),
                             targetSide.spec().orElseThrow()));
@@ -131,7 +154,7 @@ public final class CliMain {
                 }
             }
         }
-        CompareOptions opts = new CompareOptions(command.maxDetail, NormalizeOptions.DEFAULT);
+        CompareOptions opts = new CompareOptions(command.maxDetail, normalize);
         List<TableResult> compared = new CompareEngine(command.chunkSize, command.parallel, command.maxConnections)
                 .run(comparable, sourceDialect, targetDialect, sourceFactory, targetFactory, opts, sink);
         for (int k = 0; k < compared.size(); k++) {
@@ -141,7 +164,6 @@ public final class CliMain {
         RunInfo runInfo = new RunInfo(startedAt, System.currentTimeMillis() - startedAt,
                 command.chunkSize, command.sourceUrl, command.targetUrl, reportPath.toString());
         ReportModel model = new ReportModelBuilder().build(runInfo, results);
-        Files.createDirectories(outDir);
         Files.writeString(reportPath, new MarkdownReportRenderer().render(model), StandardCharsets.UTF_8);
         // 自包含的 HTML 报告与 Markdown 报告写在同一目录，同一次运行一起生成
         Path htmlReportPath = outDir.resolve("report.html");
@@ -154,6 +176,23 @@ public final class CliMain {
         if (value <= 0) {
             throw new IllegalArgumentException(option + " 必须大于 0，当前 " + value);
         }
+    }
+
+    /** 建输出目录：路径不合法或建不出来时按参数错误处理，一句话说明是 --out 的问题。 */
+    private static Path createOutputDirectory(String outDir) {
+        Path path;
+        try {
+            path = Path.of(outDir);
+            Files.createDirectories(path);
+        } catch (IOException | InvalidPathException e) {
+            throw new IllegalArgumentException("--out 无法创建输出目录 " + outDir + "：" + e.getMessage(), e);
+        }
+        return path;
+    }
+
+    /** 忽略的列：去掉名字两头的空白，空名字丢掉（不给这个选项时 Picocli 给的是一个空字符串）。 */
+    private static Set<String> ignoredColumns(List<String> names) {
+        return names.stream().map(String::trim).filter(name -> !name.isEmpty()).collect(Collectors.toUnmodifiableSet());
     }
 
     /** 缺表的是哪一端；两端都缺时都写上。 */
@@ -187,25 +226,39 @@ public final class CliMain {
         }
     }
 
-    /** 这张表没有比对就出了结果（缺表或失败）：记下结果，并在控制台上打出它的结束行。 */
-    private static TableResult withoutComparing(String table, TableStatus status, String error,
-                                                ConsoleProgressSink sink) {
+    /**
+     * 这张表没有比对就出了结果（缺表或失败）：记下结果，并在控制台上打出它的结束行。
+     * 回调只用于展示：它抛出的运行时异常不能让整次运行中止（与比对阶段的回调一样，经 ProgressSink.emit 发出）。
+     */
+    private static TableResult withoutComparing(String table, TableStatus status, String error, ProgressSink sink) {
         TableResult result = TableResult.notCompared(table, status, error);
-        sink.finished(table, result);
+        ProgressSink.emit(sink, s -> s.finished(table, result));
         return result;
     }
 
+    /** 控制台的表级汇总：每张表一行（没有比对过的表写明原因），最后是总计：一共多少张表、其中多少张一致。 */
     private static void printSummary(List<TableResult> results, Path reportPath, Path htmlReportPath) {
         System.out.println("表级汇总：");
         for (TableResult result : results) {
             System.out.println("  " + result.table() + "：" + result.summary());
         }
+        long consistent = results.stream().filter(r -> r.status() == TableStatus.CONSISTENT).count();
+        System.out.println("共 " + results.size() + " 张表，一致 " + consistent + " 张。");
         System.out.println("报告已写入：" + reportPath);
         System.out.println("HTML 报告已写入：" + htmlReportPath);
     }
 
-    /** T5 口径：任一表非 CONSISTENT → 1；T10 再细分 FAILED/MISSING_TABLE。 */
-    private static int exitCode(List<TableResult> results) {
-        return results.stream().allMatch(r -> r.status() == TableStatus.CONSISTENT) ? 0 : 1;
+    /**
+     * 退出码终版：有表失败、且没有任何表不一致或缺表 → 2；否则只要有表不是一致 → 1；全部一致 → 0。
+     * 装配、连接数据库、读写文件出错的 2 由 run() 直接给出，不经过这里。
+     */
+    static int exitCode(List<TableResult> results) {
+        boolean failed = results.stream().anyMatch(r -> r.status() == TableStatus.FAILED);
+        boolean differs = results.stream().anyMatch(r -> r.status() == TableStatus.MISMATCH
+                || r.status() == TableStatus.MISSING_TABLE);
+        if (failed && !differs) {
+            return 2;
+        }
+        return failed || differs ? 1 : 0;
     }
 }

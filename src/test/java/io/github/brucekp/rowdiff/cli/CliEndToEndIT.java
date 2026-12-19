@@ -22,6 +22,7 @@ import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.ResultSet;
 import java.sql.Statement;
+import java.util.Arrays;
 import java.util.List;
 import java.util.function.IntSupplier;
 
@@ -178,6 +179,7 @@ class CliEndToEndIT {
     /**
      * 两端的主键列名不同（源端主键是 id、目标端主键是 order_no）：这张表比对不了，状态 FAILED，
      * 原因写明两端的主键列名；同一批里其余的表照常比对。
+     * 有表失败、且没有任何表不一致或缺表：退出码 2。
      */
     @Test
     void primaryKeyColumnsWithDifferentNamesFailOnlyThatTable() throws Exception {
@@ -192,7 +194,7 @@ class CliEndToEndIT {
         String stdout = captureStdout(() -> exit[0] = CliMain.execute(args(table, present)));
 
         String md = Files.readString(outDir.resolve("report.md"));
-        assertEquals(1, exit[0], md);
+        assertEquals(2, exit[0], md);
         String reason = "表 pk_mismatch 两端主键列不同：源端 id，目标端 order_no";
         assertTrue(stdout.contains(table + "：失败（" + reason + "）"), stdout);
         assertTrue(md.contains("| " + table + " | 失败：" + reason + " |"), md);
@@ -201,7 +203,7 @@ class CliEndToEndIT {
 
     /**
      * 表存在但没有主键：只把这一张表标为失败，原因写明是哪一端的表没有主键；
-     * 同一批里正常的表照常完成比对并生成报告。
+     * 同一批里正常的表照常完成比对并生成报告。有表失败、没有表不一致或缺表：退出码 2。
      */
     @Test
     void tableWithoutPrimaryKeyFailsOnlyThatTable() throws Exception {
@@ -215,14 +217,14 @@ class CliEndToEndIT {
         String stdout = captureStdout(() -> exit[0] = CliMain.execute(args(table, present)));
 
         String md = Files.readString(outDir.resolve("report.md"));
-        assertEquals(1, exit[0], md);
+        assertEquals(2, exit[0], md);
         assertTrue(stdout.contains(table + "：失败（源端表 no_pk 无主键"), stdout);
         assertTrue(md.contains("| " + table + " | 失败：源端表 no_pk 无主键"), md);
         assertTrue(md.contains("目标端表 no_pk 无主键"), md);
         assertTrue(md.contains("| " + present + " | 一致 | 5000 | 5000 | 0 | 0 |"), md);
     }
 
-    /** 只有目标端的表没有主键（源端的表有）：这张表失败，原因写明是目标端的表。 */
+    /** 只有目标端的表没有主键（源端的表有）：这张表失败，原因写明是目标端的表；只有表失败，退出码 2。 */
     @Test
     void tableWithoutPrimaryKeyOnTargetOnlyNamesTheTargetSide() throws Exception {
         String table = "no_pk_target";
@@ -232,12 +234,12 @@ class CliEndToEndIT {
         int[] exit = new int[1];
         String stdout = captureStdout(() -> exit[0] = CliMain.execute(args(table)));
 
-        assertEquals(1, exit[0], stdout);
+        assertEquals(2, exit[0], stdout);
         assertTrue(stdout.contains(table + "：失败（目标端表 no_pk_target 无主键"), stdout);
         assertFalse(stdout.contains("源端表"), stdout);
     }
 
-    /** 表存在但主键由多列组成：这张表失败并写明原因，同一批里其余的表照常比对。 */
+    /** 表存在但主键由多列组成：这张表失败并写明原因，同一批里其余的表照常比对；有表失败而无差异：退出码 2。 */
     @Test
     void tableWithCompositePrimaryKeyFailsOnlyThatTable() throws Exception {
         String table = "composite_pk";
@@ -249,7 +251,7 @@ class CliEndToEndIT {
         int exit = CliMain.execute(args(table, present));
 
         String md = Files.readString(outDir.resolve("report.md"));
-        assertEquals(1, exit, md);
+        assertEquals(2, exit, md);
         assertTrue(md.contains("| " + table + " | 失败：源端表 composite_pk 主键为复合主键"), md);
         assertTrue(md.contains("| " + present + " | 一致 | 5000 | 5000 | 0 | 0 |"), md);
     }
@@ -282,6 +284,247 @@ class CliEndToEndIT {
         String md = Files.readString(outDir.resolve("report.md"));
         assertEquals(0, exit, md);
         assertTrue(md.contains("| " + exact + " | 一致 | 0 | 0 | 0 | 0 |"), md);
+    }
+
+    // ---- 退出码终版 ----
+
+    /** 既有表失败又有表不一致：有差异就按差异报，退出码 1（失败不把退出码升级成 2）。 */
+    @Test
+    void failedTableTogetherWithMismatchedTableExitsOne() throws Exception {
+        String noPk = "no_pk_mixed";
+        createTable(noPk, "id BIGINT, v VARCHAR(20)");
+        String diff = "orders_mixed";
+        seed(SOURCE, diff, 0.0);
+        seed(TARGET, diff, 0.01);
+
+        int exit = CliMain.execute(args(noPk, diff));
+
+        String md = Files.readString(outDir.resolve("report.md"));
+        assertEquals(1, exit, md);
+        assertTrue(md.contains("| " + noPk + " | 失败：源端表 no_pk_mixed 无主键"), md);
+        assertTrue(md.contains("| " + diff + " | 不一致 | 5000 | 5000 |"), md);
+    }
+
+    // ---- --ignore-columns ----
+
+    /**
+     * 被忽略的列不参与比对（块哈希与明细都跳过）。两端只有被忽略的那一列不同时：
+     * 带上参数判一致；不带判不一致，明细定位到这一列。列名不区分大小写，名字两头的空白与空名字都不算数。
+     */
+    @Test
+    void ignoredColumnIsNotCompared() throws Exception {
+        String table = "ignored_col";
+        createTable(table, "id BIGINT PRIMARY KEY, v VARCHAR(20), updated_at VARCHAR(20)");
+        exec(SOURCE, "INSERT INTO " + table + " VALUES (1, 'a', 'same'), (2, 'b', 'CHANGED')");
+        exec(TARGET, "INSERT INTO " + table + " VALUES (1, 'a', 'same'), (2, 'b', 'same')");
+
+        int exit = CliMain.execute(withOptions(new String[]{"--ignore-columns", ", Updated_At ,"}, table));
+
+        String md = Files.readString(outDir.resolve("report.md"));
+        assertEquals(0, exit, md);
+        assertTrue(md.contains("| " + table + " | 一致 | 2 | 2 | 0 | 0 |"), md);
+
+        exit = CliMain.execute(args(table));
+
+        md = Files.readString(outDir.resolve("report.md"));
+        assertEquals(1, exit, md);
+        assertTrue(md.contains("| " + table + " | 不一致 | 2 | 2 | 1 | 1 |"), md);
+        assertTrue(md.contains("| MISMATCH | 2 | updated_at | CHANGED | same |\n"), md);
+    }
+
+    /**
+     * 主键列不能被忽略：把它列进 --ignore-columns 按参数错误处理——返回 2，一句话说明是哪个参数、哪张表；
+     * 比对开始之前就报错，不生成报告。
+     */
+    @Test
+    void ignoringAPrimaryKeyColumnIsAParameterError() throws Exception {
+        String table = "pk_ignored";
+        createTable(table, "id BIGINT PRIMARY KEY, v VARCHAR(20)");
+
+        Output output = run(withOptions(new String[]{"--ignore-columns", "v,ID"}, table));
+
+        assertEquals(2, output.exit(), output.stderr());
+        assertEquals("执行失败：--ignore-columns 不能包含主键列：表 pk_ignored 的主键列 id", output.stderr().trim());
+        assertFalse(output.stdout().contains("开始比对"), output.stdout());
+        assertFalse(Files.exists(outDir.resolve("report.md")), "参数错误时不生成报告");
+    }
+
+    // ---- --include-lob ----
+
+    /**
+     * 大对象列默认跳过（两端视为相同），--include-lob 打开后参与比对。
+     * 两端相同时开关关着、打开都判一致；只在大对象列上制造差异时，关着判一致，打开判不一致并且明细定位到这一列。
+     */
+    @Test
+    void lobColumnsAreSkippedUntilIncluded() throws Exception {
+        String table = "lob_rows";
+        createTable(table, "id BIGINT PRIMARY KEY, v VARCHAR(20), data MEDIUMBLOB, note TEXT");
+        String rows = "(1, 'a', X'010203', 'text-1'), (2, 'b', X'0A0B', 'text-2'), (3, 'c', NULL, NULL)";
+        exec(SOURCE, "INSERT INTO " + table + " VALUES " + rows);
+        exec(TARGET, "INSERT INTO " + table + " VALUES " + rows);
+
+        int exit = CliMain.execute(args(table));
+        assertEquals(0, exit, "两端相同，开关关着：" + Files.readString(outDir.resolve("report.md")));
+        exit = CliMain.execute(withOptions(new String[]{"--include-lob"}, table));
+        assertEquals(0, exit, "两端相同，开关打开：" + Files.readString(outDir.resolve("report.md")));
+
+        exec(TARGET, "UPDATE " + table + " SET data = X'FFFE', note = 'changed' WHERE id = 2");
+
+        exit = CliMain.execute(args(table));
+        assertEquals(0, exit, "只在大对象列上有差异，开关关着：" + Files.readString(outDir.resolve("report.md")));
+        exit = CliMain.execute(withOptions(new String[]{"--include-lob"}, table));
+
+        String md = Files.readString(outDir.resolve("report.md"));
+        assertEquals(1, exit, md);
+        assertTrue(md.contains("| " + table + " | 不一致 | 3 | 3 | 1 | 1 |"), md);
+        // 二进制大对象按十六进制显示，文本大对象按文字显示
+        assertTrue(md.contains("| MISMATCH | 2 | data | 0a0b | fffe |\n"), md);
+        assertTrue(md.contains("| MISMATCH | 2 | note | text-2 | changed |\n"), md);
+    }
+
+    // ---- 表名去重 ----
+
+    /** 表列表里有重复的表名时每张表只比对一次：报告里只有一行，控制台只出现一次 [1/1]。 */
+    @Test
+    void duplicateTableNamesAreComparedOnce() throws Exception {
+        String table = "orders_dup";
+        createTable(table, "id BIGINT PRIMARY KEY, v VARCHAR(20)");
+
+        int[] exit = new int[1];
+        String stdout = captureStdout(() -> exit[0] = CliMain.execute(args(table, " " + table + " ")));
+
+        String md = Files.readString(outDir.resolve("report.md"));
+        assertEquals(0, exit[0], md);
+        assertEquals(1, countLines(md, "| " + table + " |"), md);
+        assertEquals(1, countLines(stdout, "[1/1] 表 " + table + " 开始比对"), stdout);
+        assertFalse(stdout.contains("[2/2]"), stdout);
+    }
+
+    // ---- 控制台 ----
+
+    /**
+     * 没有比对就出结果的表（表缺失、加载表信息失败）在控制台上打结束行时回调抛了运行时异常：
+     * 整次运行照常完成，其余的表照常比对并生成报告，退出码按结果算。
+     */
+    @Test
+    void failingConsoleCallbackForUncomparedTablesDoesNotAbortTheRun() throws Exception {
+        String noPk = "no_pk";
+        createTable(noPk, "id BIGINT, v VARCHAR(20)");
+        String present = "orders_present";
+        createTable(present, "id BIGINT PRIMARY KEY, v VARCHAR(20)");
+        int[] exit = new int[1];
+        ByteArrayOutputStream buffer = new ByteArrayOutputStream();
+        PrintStream original = System.out;
+        System.setOut(consoleFailingOnProgressLines(buffer));
+        try {
+            exit[0] = CliMain.execute(args("no_such_table", noPk, present));
+        } finally {
+            System.setOut(original);
+        }
+
+        // 表缺失、表失败、表一致各一张：有表缺失，退出码 1
+        String md = Files.readString(outDir.resolve("report.md"));
+        assertEquals(1, exit[0], md);
+        assertTrue(md.contains("| no_such_table | 表缺失 |"), md);
+        assertTrue(md.contains("| " + noPk + " | 失败：源端表 no_pk 无主键"), md);
+        assertTrue(md.contains("| " + present + " | 一致 | 0 | 0 | 0 | 0 |"), md);
+        // 其余的表比对完，汇总照常打印
+        String stdout = buffer.toString(StandardCharsets.UTF_8);
+        assertTrue(stdout.contains("  " + present + "：一致（源 0 行 / 目标 0 行，不一致块 0）"), stdout);
+    }
+
+    /** 控制台的表级汇总：失败的表写明失败原因，汇总的最后是总计（一共多少张表、其中多少张一致）。 */
+    @Test
+    void consoleSummaryShowsFailureReasonAndTotal() throws Exception {
+        String noPk = "no_pk";
+        createTable(noPk, "id BIGINT, v VARCHAR(20)");
+        String present = "orders_present";
+        createTable(present, "id BIGINT PRIMARY KEY, v VARCHAR(20)");
+
+        int[] exit = new int[1];
+        String stdout = captureStdout(() -> exit[0] = CliMain.execute(args(noPk, present)));
+
+        assertEquals(2, exit[0], stdout);
+        List<String> lines = stdout.lines().toList();
+        int summary = lines.indexOf("表级汇总：");
+        assertTrue(lines.get(summary + 1).startsWith("  " + noPk + "：失败（源端表 no_pk 无主键"), stdout);
+        assertTrue(lines.get(summary + 2).startsWith("  " + present + "：一致（"), stdout);
+        assertEquals("共 2 张表，一致 1 张。", lines.get(summary + 3), stdout);
+    }
+
+    // ---- 密码遮盖 ----
+
+    /** 连接地址里带着密码（//用户名:密码@主机，MySQL 驱动接受的写法）：Markdown 与 HTML 两种报告里都遮掉。 */
+    @Test
+    void passwordInConnectionUrlIsMaskedInBothReports() throws Exception {
+        String table = "orders_masked";
+        createTable(table, "id BIGINT PRIMARY KEY, v VARCHAR(20)");
+        // 容器的账号与密码都是 rowdiff：把密码写进源库地址
+        String sourceUrl = SOURCE.getJdbcUrl();
+        String[] args = args(table);
+        args[1] = sourceUrl.replace("jdbc:mysql://", "jdbc:mysql://rowdiff:rowdiff@");
+
+        int exit = CliMain.execute(args);
+
+        String masked = sourceUrl.replace("jdbc:mysql://", "jdbc:mysql://rowdiff:****@");
+        String md = Files.readString(outDir.resolve("report.md"));
+        assertEquals(0, exit, md);
+        assertTrue(md.contains("- 源库：" + masked + " / "), md);
+        assertFalse(md.contains("rowdiff:rowdiff@"), md);
+        String html = Files.readString(outDir.resolve("report.html"));
+        assertTrue(html.contains(masked), html);
+        assertFalse(html.contains("rowdiff:rowdiff@"), html);
+    }
+
+    /** 在基础参数之后追加额外的选项（如 --include-lob）。 */
+    private String[] withOptions(String[] extraOptions, String... tables) {
+        String[] args = args(tables);
+        String[] all = Arrays.copyOf(args, args.length + extraOptions.length);
+        System.arraycopy(extraOptions, 0, all, args.length, extraOptions.length);
+        return all;
+    }
+
+    /** 在一个容器上执行一条 SQL（造数与改动）。 */
+    private static void exec(MySQLContainer<?> container, String sql) throws Exception {
+        try (Connection conn = DriverManager.getConnection(
+                container.getJdbcUrl(), container.getUsername(), container.getPassword());
+             Statement st = conn.createStatement()) {
+            st.execute(sql);
+        }
+    }
+
+    /** 跑一次 CLI，同时捕获标准输出与错误输出（跑完恢复）。 */
+    private static Output run(String[] args) {
+        PrintStream originalOut = System.out;
+        PrintStream originalErr = System.err;
+        ByteArrayOutputStream outBuffer = new ByteArrayOutputStream();
+        ByteArrayOutputStream errBuffer = new ByteArrayOutputStream();
+        int[] exit = new int[1];
+        System.setOut(new PrintStream(outBuffer, true, StandardCharsets.UTF_8));
+        System.setErr(new PrintStream(errBuffer, true, StandardCharsets.UTF_8));
+        try {
+            exit[0] = CliMain.execute(args);
+        } finally {
+            System.setOut(originalOut);
+            System.setErr(originalErr);
+        }
+        return new Output(exit[0], outBuffer.toString(StandardCharsets.UTF_8),
+                errBuffer.toString(StandardCharsets.UTF_8));
+    }
+
+    private record Output(int exit, String stdout, String stderr) {}
+
+    /** 写进度行（以「[」开头）时抛运行时异常的控制台，其余的行照常写出：模拟控制台写出失败。 */
+    private static PrintStream consoleFailingOnProgressLines(ByteArrayOutputStream buffer) {
+        return new PrintStream(buffer, true, StandardCharsets.UTF_8) {
+            @Override
+            public void println(String line) {
+                if (line.startsWith("[")) {
+                    throw new IllegalStateException("控制台写出失败（模拟）");
+                }
+                super.println(line);
+            }
+        };
     }
 
     /** 两端各建一张同定义的表（columnDefinitions 为列定义，不含外层括号）。 */

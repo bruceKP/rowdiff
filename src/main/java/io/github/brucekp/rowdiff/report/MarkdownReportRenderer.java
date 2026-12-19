@@ -9,11 +9,16 @@ import io.github.brucekp.rowdiff.model.TableReport;
 
 import java.time.Instant;
 
-/** Markdown 报告：表级汇总 + 差异明细，CI 可贴、可进 git（spec §7）。状态文案用中文，便于交付直接阅读。 */
+/**
+ * Markdown 报告：表级汇总 + 差异明细，CI 可贴、可进 git（spec §7）。状态文案用中文，便于交付直接阅读。
+ * 连接地址与错误信息里的密码由 {@link PasswordMasker} 遮掉（与 HTML 报告共用）。
+ */
 public final class MarkdownReportRenderer {
 
     public String render(ReportModel report) {
-        RunInfo info = report.runInfo();
+        // 连接地址与错误信息里可能带着密码，写出前遮掉（与 HTML 报告共用同一处）
+        ReportModel masked = PasswordMasker.mask(report);
+        RunInfo info = masked.runInfo();
         StringBuilder out = new StringBuilder();
         out.append("# rowdiff 校验报告\n\n");
         out.append("- 生成时间：").append(Instant.ofEpochMilli(info.startedAtMillis())).append('\n');
@@ -26,19 +31,24 @@ public final class MarkdownReportRenderer {
         // 明细被截断时，由明细表的标题和表尾提示来说明
         out.append("| 表 | 状态 | 源行数 | 目标行数 | 不一致块 | 差异行数 |\n");
         out.append("|---|---|---|---|---|---|\n");
-        for (TableReport t : report.tables()) {
+        for (TableReport t : masked.tables()) {
             out.append("| ").append(t.table()).append(" | ").append(statusText(t)).append(" | ")
-                    .append(t.sourceRows()).append(" | ").append(t.targetRows()).append(" | ")
-                    .append(t.mismatchedChunks()).append(" | ").append(t.detailsCount()).append(" |\n");
+                    .append(count(t.sourceRows())).append(" | ").append(count(t.targetRows())).append(" | ")
+                    .append(count(t.mismatchedChunks())).append(" | ").append(t.detailsCount()).append(" |\n");
         }
-        long ok = report.tables().stream()
+        long ok = masked.tables().stream()
                 .filter(t -> t.status() == TableStatus.CONSISTENT).count();
-        out.append("\n共 ").append(report.tables().size()).append(" 表，一致 ")
+        out.append("\n共 ").append(masked.tables().size()).append(" 表，一致 ")
                 .append(ok).append(" 表。\n");
-        for (TableReport t : report.tables()) {
+        for (TableReport t : masked.tables()) {
             renderDetails(out, t);
         }
         return out.toString();
+    }
+
+    /** 行数与不一致块数：没有比对过的表用 -1 占位，显示成破折号（与 HTML 报告一致）。 */
+    private static String count(long number) {
+        return number < 0 ? "—" : String.valueOf(number);
     }
 
     /** 差异明细节（spec §7）：只给有差异行的表输出；每个列级差异占一行，单侧独有的行列留空。 */

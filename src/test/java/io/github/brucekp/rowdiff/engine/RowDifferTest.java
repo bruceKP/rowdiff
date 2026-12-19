@@ -99,8 +99,8 @@ class RowDifferTest {
 
     @Test
     void ignoredColumnsAreNotCompared() {
-        // 匹配方式：列名转小写后到 ignoredColumns 里查，所以集合里要放小写列名
-        NormalizeOptions opts = new NormalizeOptions(3, Set.of("amount"), false);
+        // 列名不区分大小写：名单里写大写，照样忽略小写的列名
+        NormalizeOptions opts = new NormalizeOptions(3, Set.of("AMOUNT"), false);
 
         List<RowDiff> diffs = differ.diff(ORDERS,
                 List.of(row(2, "customer-2", "100.50", "ACTIVE")),

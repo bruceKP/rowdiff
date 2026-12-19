@@ -7,6 +7,7 @@ import org.junit.jupiter.api.Test;
 import java.sql.Types;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -86,5 +87,20 @@ class RowHasherTest {
         String d2 = ch.digest(List.of(hasher.hash(cols(), List.of("b", 1), NormalizeOptions.DEFAULT),
                                       hasher.hash(cols(), List.of("a", 1), NormalizeOptions.DEFAULT)));
         assertNotEquals(d1, d2);
+    }
+
+    /**
+     * 忽略名单里的列不进行哈希：这一列两端取值不同，行哈希仍然相同。
+     * 明细比对本来就跳过忽略列，哈希不跳过的话会出现「不一致块大于 0、差异行数等于 0」的报告。
+     */
+    @Test
+    void ignoredColumnDoesNotAffectHash() {
+        // 列名不区分大小写：名单里写大写，列名是小写
+        NormalizeOptions ignoreB = new NormalizeOptions(3, Set.of("B"), false);
+
+        assertEquals(hasher.hash(cols(), List.of("x", 1), ignoreB), hasher.hash(cols(), List.of("x", 2), ignoreB));
+        // 不忽略时这一列的取值要参与哈希
+        assertNotEquals(hasher.hash(cols(), List.of("x", 1), NormalizeOptions.DEFAULT),
+                hasher.hash(cols(), List.of("x", 2), NormalizeOptions.DEFAULT));
     }
 }

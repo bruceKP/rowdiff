@@ -45,4 +45,11 @@ public final class RowdiffCommand {
 
     @Option(names = "--out", defaultValue = "./rowdiff-report", description = "报告输出目录")
     public String outDir;
+
+    @Option(names = "--ignore-columns", split = ",", defaultValue = "",
+            description = "不参与比对的列，逗号分隔，列名不区分大小写（不能包含主键列）")
+    public List<String> ignoreColumns;
+
+    @Option(names = "--include-lob", description = "比对大对象列（BLOB/CLOB/TEXT 等）；默认跳过，两端视为相同")
+    public boolean includeLob;
 }

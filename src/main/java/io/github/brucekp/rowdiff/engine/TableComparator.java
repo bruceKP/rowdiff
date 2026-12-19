@@ -9,6 +9,8 @@ import io.github.brucekp.rowdiff.model.NormalizeOptions;
 import io.github.brucekp.rowdiff.model.RowDiff;
 import io.github.brucekp.rowdiff.model.TableSpec;
 
+import java.sql.Blob;
+import java.sql.Clob;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
@@ -18,9 +20,9 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.Semaphore;
-import java.util.function.Consumer;
 import java.util.stream.Collectors;
 
+import static io.github.brucekp.rowdiff.engine.ProgressSink.emit;
 import static io.github.brucekp.rowdiff.engine.Support.CompareOptions;
 import static io.github.brucekp.rowdiff.engine.Support.RowData;
 import static io.github.brucekp.rowdiff.engine.Support.TableResult;
@@ -57,6 +59,11 @@ public final class TableComparator {
         TableSpec spec = pair.source();
         TableSpec targetSpec = pair.target();
         NormalizeOptions normalize = opts.normalize();
+        // 开关关着时大对象列不参与比对（按源端的列定义算）：取数时留着驱动给的原始对象即可，不必把 LOB 内容取出来
+        boolean[] lobSkipped = new boolean[spec.columns().size()];
+        for (int i = 0; i < lobSkipped.length; i++) {
+            lobSkipped[i] = !normalize.includeLob() && spec.columns().get(i).isLob();
+        }
         try {
             emit(sink, s -> s.began(table));
             long sourceRows = count(source, sourceDialect, spec.name(), connLimit);
@@ -67,14 +74,14 @@ public final class TableComparator {
             DiffCollector diffs = new DiffCollector(opts.maxDetail());
             Object lastPk = null;
             while (true) {
-                List<RowData> src = fetchPage(source, sourceDialect, spec, lastPk, connLimit);
+                List<RowData> src = fetchPage(source, sourceDialect, spec, lastPk, lobSkipped, connLimit);
                 if (src.isEmpty()) break;
                 // 两端的块要覆盖同一个主键范围：目标端取 (上一块的末主键, 本块源端的末主键] 内的全部行，
                 // 否则两端各取固定行数只对齐了起点，单侧独有的行会让后面的行错位
                 Object upperPk = src.get(src.size() - 1).pk();
                 chunks++;
                 TargetRange range = readTargetRange(target, targetDialect, spec, targetSpec, src, lastPk, upperPk,
-                        normalize, opts.maxDetail(), connLimit);
+                        normalize, lobSkipped, opts.maxDetail(), connLimit);
                 if (!digest(spec, src, normalize).equals(range.digest())) {
                     mismatched++;
                     // 配对的行里只会出现两端值不同和仅源端有；仅目标端有的行在取数时已经逐页计入
@@ -86,7 +93,8 @@ public final class TableComparator {
                 emit(sink, s -> s.chunkDone(table, chunksDone));
             }
             // 源端已取完：主键比源端最大主键还大的目标端行不属于任何一块，分页取完，全部是仅目标端有
-            if (drainTargetTail(target, targetDialect, spec, targetSpec, lastPk, normalize, diffs, connLimit) > 0) {
+            if (drainTargetTail(target, targetDialect, spec, targetSpec, lastPk, normalize, lobSkipped, diffs,
+                    connLimit) > 0) {
                 // 按裁定计入不一致块：否则会出现状态是不一致、不一致块却是 0 的报告
                 chunks++;
                 mismatched++;
@@ -110,23 +118,11 @@ public final class TableComparator {
         }
     }
 
-    /**
-     * 进度回调只用于展示：回调抛出的运行时异常在这里吞掉。
-     * 否则结束回调的异常会被下面的 catch 接住，让表被错标成失败，结束回调也被调用第二次。
-     * 每次比对只在返回结果前（正常）或 failResult 里（失败）调用一次结束回调。
-     */
-    private static void emit(ProgressSink sink, Consumer<ProgressSink> event) {
-        try {
-            event.accept(sink);
-        } catch (RuntimeException ignored) {
-            // 回调的故障不属于比对结果
-        }
-    }
-
-    /** 失败隔离统一出口（spec §6.5）：-1 占位、elapsed 照算、sink.finished 照调。 */
+    /** 失败隔离统一出口（spec §6.5）：-1 占位、elapsed 照算、sink.finished 照调。没有错误信息时用异常本身当原因。 */
     private static TableResult failResult(String table, ProgressSink sink, Exception e, long started) {
         TableResult failed = new TableResult(table, TableStatus.FAILED, -1, -1, -1,
-                List.of(), false, e.getMessage(), System.currentTimeMillis() - started, 0);
+                List.of(), false, e.getMessage() == null ? e.toString() : e.getMessage(),
+                System.currentTimeMillis() - started, 0);
         emit(sink, s -> s.finished(table, failed));
         return failed;
     }
@@ -155,8 +151,8 @@ public final class TableComparator {
      */
     private TargetRange readTargetRange(Connection c, Dialect d, TableSpec spec, TableSpec targetSpec,
                                         List<RowData> src, Object lowerPk, Object upperPk,
-                                        NormalizeOptions opts, int maxDetail, Semaphore connLimit)
-            throws SQLException {
+                                        NormalizeOptions opts, boolean[] lobSkipped, int maxDetail,
+                                        Semaphore connLimit) throws SQLException {
         Set<String> sourceKeys = new HashSet<>();
         for (RowData row : src) {
             sourceKeys.add(rowDiffer.key(spec, row, opts));
@@ -170,7 +166,7 @@ public final class TableComparator {
             // 第一块的第一页没有下限（不能绑定 NULL）；翻页后下限是上一页的末主键
             boolean hasLower = lower != null;
             List<RowData> page = readPage(c, d.boundedPageSql(targetSpec, chunkSize, hasLower),
-                    hasLower ? new Object[]{lower, upperPk} : new Object[]{upperPk}, targetSpec, connLimit);
+                    hasLower ? new Object[]{lower, upperPk} : new Object[]{upperPk}, targetSpec, lobSkipped, connLimit);
             for (RowData row : page) {
                 // 目标端的值按源端的列定义哈希（列名参与行哈希），才与源端的行哈希可比
                 digest.update(rowHasher.hash(spec.columns(), row.values(), opts));
@@ -198,11 +194,12 @@ public final class TableComparator {
      * 每取一页就计入差异明细，不在内存里累积全部行。
      */
     private long drainTargetTail(Connection c, Dialect d, TableSpec spec, TableSpec targetSpec, Object lowerPk,
-                                 NormalizeOptions opts, DiffCollector diffs, Semaphore connLimit) throws SQLException {
+                                 NormalizeOptions opts, boolean[] lobSkipped, DiffCollector diffs, Semaphore connLimit)
+            throws SQLException {
         long rows = 0;
         Object cursor = lowerPk;
         while (true) {
-            List<RowData> page = fetchPage(c, d, targetSpec, cursor, connLimit);
+            List<RowData> page = fetchPage(c, d, targetSpec, cursor, lobSkipped, connLimit);
             // 源端已经没有行了：这一页的每一行都配不上，即仅目标端有
             List<RowDiff> pageDiffs = rowDiffer.diff(spec, List.of(), page, opts);
             rows += pageDiffs.size();
@@ -266,21 +263,24 @@ public final class TableComparator {
 
     /**
      * 拉一个 keyset 页（不带上限）。显式列清单与分页 SQL 由方言 SPI 生成（不用 *）；
-     * values 按 spec.columns() 顺序 rs.getObject(i+1)，主键值取 rs.getObject(pkIndex+1)。
+     * values 按 spec.columns() 顺序取值（驱动给的 LOB 对象取成内容），主键值取 rs.getObject(pkIndex+1)。
      * 首页无起点走 {@link Dialect#firstPageSql}（不能绑定 NULL：`pk &gt; NULL` 三值逻辑恒为 UNKNOWN），
      * 后续页绑定 lastPk 走 {@link Dialect#keysetPageSql}。
      * 注：dispatch 裁定的 5 参签名带 static 与简报实现备注「用实例字段 chunkSize 拼 SQL」不可并存，
-     * 参数表与可见性按裁定逐字保留，方法体落地为实例方法以取 chunkSize。
+     * 可见性与实例方法按裁定保留；lobSkipped 是 T10 为大对象列开关加的参数（见 {@link #readPage}）。
      */
-    List<RowData> fetchPage(Connection c, Dialect d, TableSpec spec,
-                            Object lastPk, Semaphore connLimit) throws SQLException {
+    List<RowData> fetchPage(Connection c, Dialect d, TableSpec spec, Object lastPk, boolean[] lobSkipped,
+                            Semaphore connLimit) throws SQLException {
         return lastPk == null
-                ? readPage(c, d.firstPageSql(spec, chunkSize), new Object[0], spec, connLimit)
-                : readPage(c, d.keysetPageSql(spec, chunkSize), new Object[]{lastPk}, spec, connLimit);
+                ? readPage(c, d.firstPageSql(spec, chunkSize), new Object[0], spec, lobSkipped, connLimit)
+                : readPage(c, d.keysetPageSql(spec, chunkSize), new Object[]{lastPk}, spec, lobSkipped, connLimit);
     }
 
-    /** 执行一条分页 SQL（按位置绑定参数）并读出全列值；连接许可只在这一次查询期间持有。 */
-    private List<RowData> readPage(Connection c, String sql, Object[] params, TableSpec spec,
+    /**
+     * 执行一条分页 SQL（按位置绑定参数）并读出全列值；连接许可只在这一次查询期间持有。
+     * 驱动以 LOB 对象返回的值取成内容；lobSkipped[i] 为 true 的列不参与比对，留着原始对象即可，不必把内容取出来。
+     */
+    private List<RowData> readPage(Connection c, String sql, Object[] params, TableSpec spec, boolean[] lobSkipped,
                                    Semaphore connLimit) throws SQLException {
         return inConnectionSlot(connLimit, () -> {
             List<RowData> rows = new ArrayList<>();
@@ -293,7 +293,8 @@ public final class TableComparator {
                     while (rs.next()) {
                         List<Object> values = new ArrayList<>(n);
                         for (int i = 0; i < n; i++) {
-                            values.add(rs.getObject(i + 1));
+                            Object value = rs.getObject(i + 1);
+                            values.add(lobSkipped[i] ? value : content(value));
                         }
                         rows.add(new RowData(rs.getObject(spec.pkIndex() + 1), values));
                     }
@@ -301,6 +302,20 @@ public final class TableComparator {
             }
             return rows;
         });
+    }
+
+    /**
+     * 把驱动以 LOB 对象返回的值取成内容。规范化只认 byte[] 和 String：MySQL 驱动直接给出这两种，
+     * 达梦驱动对 BLOB/CLOB 列给出的是 java.sql.Blob/Clob 对象。结果集关闭后 LOB 对象就失效了，所以读出的当时就取。
+     */
+    private static Object content(Object value) throws SQLException {
+        if (value instanceof Blob blob) {
+            return blob.getBytes(1, (int) blob.length());
+        }
+        if (value instanceof Clob clob) {
+            return clob.getSubString(1, (int) clob.length());
+        }
+        return value;
     }
 
     /**

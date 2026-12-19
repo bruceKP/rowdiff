@@ -55,12 +55,15 @@ public final class Support {
             return new TableResult(table, status, -1, -1, -1, List.of(), false, error, 0, 0);
         }
 
-        /** 控制台用的单行摘要：状态，加两端的行数与不一致块数；没有比对过的表写原因。 */
+        /**
+         * 控制台用的单行摘要：状态，加两端的行数与不一致块数；没有比对过的表写明原因
+         * （失败的表写失败原因，没有原因时写未知错误）。
+         */
         public String summary() {
             return switch (status) {
                 case CONSISTENT, MISMATCH -> status.label() + "（源 " + sourceRows + " 行 / 目标 " + targetRows
                         + " 行，不一致块 " + mismatchedChunks + "）";
-                default -> status.label() + "（" + error + "）";
+                default -> status.label() + "（" + (error == null ? "未知错误" : error) + "）";
             };
         }
     }
