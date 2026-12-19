@@ -11,6 +11,10 @@ import io.github.brucekp.rowdiff.model.TableReport;
 import org.junit.jupiter.api.Test;
 import org.w3c.dom.Document;
 
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.regex.Pattern;
@@ -28,7 +32,10 @@ class HtmlReportRendererTest {
     private static final RunInfo RUN_INFO = new RunInfo(1_760_000_000_000L, 1234L, 5000,
             "jdbc:mysql://src:3306/demo", "jdbc:mysql://tgt:3306/demo", "/tmp/out/report.md");
 
-    /** 四种状态各一张表；不一致的那张有 3 条明细，但全量差异行数是 250（明细被截断）。 */
+    /**
+     * 四种状态各一张表；不一致的那张有 3 条明细，但全量差异行数是 250（明细被截断）。
+     * 比对过的两张表耗时分别是 3210 ms 和 45678 ms；没比对过的两张表（缺表、失败）耗时是 0。
+     */
     private static ReportModel sample() {
         List<RowDiff> details = List.of(
                 new RowDiff(DiffType.MISMATCH, "id=7", List.of(
@@ -37,10 +44,11 @@ class HtmlReportRendererTest {
                 new RowDiff(DiffType.ONLY_SOURCE, "id=8", List.of()),
                 new RowDiff(DiffType.ONLY_TARGET, "id=9", List.of()));
         return new ReportModel(RUN_INFO, List.of(
-                new TableReport("orders_ok", TableStatus.CONSISTENT, 1_234_567, 1_234_567, 0, 0, null, List.of(), false),
-                new TableReport("orders_diff", TableStatus.MISMATCH, 5000, 4999, 2, 250, null, details, true),
-                new TableReport("gone", TableStatus.MISSING_TABLE, -1, -1, -1, 0, "源端不存在", List.of(), false),
-                new TableReport("broken", TableStatus.FAILED, -1, -1, -1, 0, "连接超时", List.of(), false)));
+                new TableReport("orders_ok", TableStatus.CONSISTENT, 1_234_567, 1_234_567, 0, 0, null, List.of(), false,
+                        3_210),
+                new TableReport("orders_diff", TableStatus.MISMATCH, 5000, 4999, 2, 250, null, details, true, 45_678),
+                new TableReport("gone", TableStatus.MISSING_TABLE, -1, -1, -1, 0, "源端不存在", List.of(), false, 0),
+                new TableReport("broken", TableStatus.FAILED, -1, -1, -1, 0, "连接超时", List.of(), false, 0)));
     }
 
     private static String render(ReportModel model) throws Exception {
@@ -99,18 +107,25 @@ class HtmlReportRendererTest {
         assertFalse(html.contains("url("), html);
     }
 
-    /** 四种状态都显示成中文；没比对过的表行数与块数显示破折号而不是 -1；数字不带千位分隔符。 */
+    /**
+     * 四种状态都显示成中文；没比对过的表行数、块数与耗时显示破折号而不是 -1 或 0；数字不带千位分隔符。
+     * 每张表的耗时单列一格（spec §7 表级列表附差异行数与耗时）。
+     */
     @Test
     void showsAllFourStatuses() throws Exception {
         String html = render(sample());
 
         Document report = HtmlReportParsing.parse(html);
-        assertEquals(List.of("orders_ok", "一致", "1234567", "1234567", "0", "0", "—"), HtmlReportParsing.rowCells(report, "orders_ok"));
-        assertEquals(List.of("orders_diff", "不一致", "5000", "4999", "2", "250（明细已截断，只保留前 3 行）", "展开明细"),
-                HtmlReportParsing.rowCells(report, "orders_diff"));
-        // 缺表的表写明是哪一端缺，失败的表带上原因
-        assertEquals(List.of("gone", "表缺失（源端不存在）", "—", "—", "—", "0", "—"), HtmlReportParsing.rowCells(report, "gone"));
-        assertEquals(List.of("broken", "失败：连接超时", "—", "—", "—", "0", "—"), HtmlReportParsing.rowCells(report, "broken"));
+        assertTrue(html.contains("<th>耗时</th>"), html);
+        assertEquals(List.of("orders_ok", "一致", "1234567", "1234567", "0", "0", "3210 ms", "—"),
+                HtmlReportParsing.rowCells(report, "orders_ok"));
+        assertEquals(List.of("orders_diff", "不一致", "5000", "4999", "2", "250（明细已截断，只保留前 3 行）", "45678 ms",
+                "展开明细"), HtmlReportParsing.rowCells(report, "orders_diff"));
+        // 缺表的表写明是哪一端缺，失败的表带上原因；没有比对过的表耗时是 0，显示破折号
+        assertEquals(List.of("gone", "表缺失（源端不存在）", "—", "—", "—", "0", "—", "—"),
+                HtmlReportParsing.rowCells(report, "gone"));
+        assertEquals(List.of("broken", "失败：连接超时", "—", "—", "—", "0", "—", "—"),
+                HtmlReportParsing.rowCells(report, "broken"));
         // 概览：表数、各状态的表数、两端合计的行数
         assertTrue(html.contains("共 4 张表：一致 1，不一致 1，表缺失 1，失败 1"), html);
         assertTrue(html.contains("扫描行数 2479133"), html);
@@ -123,9 +138,35 @@ class HtmlReportRendererTest {
                 HtmlReportParsing.rowCells(HtmlReportParsing.parse(render(sample())), "orders_diff").get(5));
 
         ReportModel complete = new ReportModel(RUN_INFO, List.of(new TableReport("full", TableStatus.MISMATCH,
-                3, 3, 1, 3, null, sample().tables().get(1).details(), false)));
+                3, 3, 1, 3, null, sample().tables().get(1).details(), false, 12)));
         Document report = HtmlReportParsing.parse(render(complete));
-        assertEquals(List.of("full", "不一致", "3", "3", "1", "3", "展开明细"), HtmlReportParsing.rowCells(report, "full"));
+        assertEquals(List.of("full", "不一致", "3", "3", "1", "3", "12 ms", "展开明细"),
+                HtmlReportParsing.rowCells(report, "full"));
+    }
+
+    /**
+     * 生成一份带恶意数据的样例报告，供人工在浏览器里核对页内脚本（测试里没有脚本引擎）。
+     * 样例包含四种表状态、被截断的明细，以及含脚本标签、带事件属性的图片标签、结束 script 标签字样的取值；
+     * 写出来的文件同时要能被严格解析，说明这些数据没有破坏文档结构。
+     */
+    @Test
+    void writesSampleReportForManualBrowserCheck() throws Exception {
+        String payload = "<img src=x onerror=alert(1)>";
+        TableReport hostile = new TableReport("</td><script>alert(1)</script>", TableStatus.MISMATCH, 2, 2, 1, 2, null,
+                List.of(new RowDiff(DiffType.MISMATCH, payload, List.of(new ColumnDiff(payload, "<script>alert(1)</script>",
+                        "</script><script>alert(1)</script>"))),
+                        new RowDiff(DiffType.ONLY_TARGET, "<b>pk</b>", List.of())),
+                false, 7);
+        List<TableReport> tables = new ArrayList<>(sample().tables());
+        tables.add(2, hostile);
+
+        String html = render(new ReportModel(RUN_INFO, tables));
+        Path file = Path.of("target", "html-report-sample.html");
+        Files.writeString(file, html, StandardCharsets.UTF_8);
+
+        Document report = HtmlReportParsing.parse(html);
+        // 脚本开头的注释要指向这个文件：改脚本的人靠它知道打开哪个文件核对
+        assertTrue(HtmlReportParsing.scriptTexts(report).get(1).contains("target/html-report-sample.html"), html);
     }
 
     /**
@@ -153,16 +194,16 @@ class HtmlReportRendererTest {
                 "/tmp/out/<i>report</i>.md");
         ReportModel model = new ReportModel(info, List.of(
                 new TableReport("<script>alert(1)</script>", TableStatus.FAILED, -1, -1, -1, 0,
-                        "<img src=x onerror=alert(1)>", List.of(), false),
+                        "<img src=x onerror=alert(1)>", List.of(), false, 0),
                 new TableReport("gone", TableStatus.MISSING_TABLE, -1, -1, -1, 0, "源端 <b>不存在</b>",
-                        List.of(), false)));
+                        List.of(), false, 0)));
 
         String html = render(model);
         Document report = HtmlReportParsing.parse(html);
 
-        assertEquals(List.of("<script>alert(1)</script>", "失败：<img src=x onerror=alert(1)>", "—", "—", "—", "0", "—"),
+        assertEquals(List.of("<script>alert(1)</script>", "失败：<img src=x onerror=alert(1)>", "—", "—", "—", "0", "—", "—"),
                 HtmlReportParsing.rowCells(report, "<script>alert(1)</script>"));
-        assertEquals(List.of("gone", "表缺失（源端 <b>不存在</b>）", "—", "—", "—", "0", "—"),
+        assertEquals(List.of("gone", "表缺失（源端 <b>不存在</b>）", "—", "—", "—", "0", "—", "—"),
                 HtmlReportParsing.rowCells(report, "gone"));
         String runInfo = HtmlReportParsing.runInfoText(report);
         assertTrue(runInfo.contains("源库：jdbc:mysql://src/" + hostile), runInfo);
@@ -189,7 +230,7 @@ class HtmlReportRendererTest {
         String payload = "</script><script>alert(1)</script>";
         ReportModel model = new ReportModel(RUN_INFO, List.of(new TableReport("t", TableStatus.MISMATCH, 1, 1, 1, 1,
                 null, List.of(new RowDiff(DiffType.MISMATCH, payload, List.of(
-                        new ColumnDiff("</SCRIPT>", payload, "<!-- <script>")))), false)));
+                        new ColumnDiff("</SCRIPT>", payload, "<!-- <script>")))), false, 1)));
 
         String html = render(model);
         Document report = HtmlReportParsing.parse(html);
@@ -210,7 +251,7 @@ class HtmlReportRendererTest {
         String payload = "<img src=x onerror=alert(1)>";
         ReportModel model = new ReportModel(RUN_INFO, List.of(new TableReport(payload, TableStatus.MISMATCH, 1, 1, 1, 1,
                 null, List.of(new RowDiff(DiffType.MISMATCH, payload, List.of(
-                        new ColumnDiff(payload, "<a href=\"javascript:alert(1)\">x</a>", payload)))), false)));
+                        new ColumnDiff(payload, "<a href=\"javascript:alert(1)\">x</a>", payload)))), false, 1)));
 
         String html = render(model);
         Document report = HtmlReportParsing.parse(html);

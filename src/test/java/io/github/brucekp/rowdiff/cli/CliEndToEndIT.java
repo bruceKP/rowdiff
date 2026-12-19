@@ -12,7 +12,6 @@ import org.junit.jupiter.api.io.TempDir;
 import org.testcontainers.containers.MySQLContainer;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
-import org.w3c.dom.Document;
 
 import java.io.ByteArrayOutputStream;
 import java.io.PrintStream;
@@ -72,8 +71,11 @@ class CliEndToEndIT {
         Path htmlReport = outDir.resolve("report.html");
         assertTrue(Files.exists(htmlReport), "report.html 应落盘");
         String html = Files.readString(htmlReport);
-        Document page = HtmlReportParsing.parse(html);
-        assertEquals(List.of(table, "一致", "5000", "5000", "0", "0", "—"), HtmlReportParsing.rowCells(page, table), html);
+        List<String> cells = HtmlReportParsing.rowCells(HtmlReportParsing.parse(html), table);
+        assertEquals(List.of(table, "一致", "5000", "5000", "0", "0"), cells.subList(0, 6), html);
+        // 真正比对过的表显示这一张表的耗时；没有明细可展开
+        assertTrue(cells.get(6).matches("\\d+ ms"), "比对过的表应显示耗时：" + html);
+        assertEquals("—", cells.get(7), html);
     }
 
     @Test

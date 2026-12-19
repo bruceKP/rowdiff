@@ -31,9 +31,9 @@ class MarkdownReportRendererTest {
                 new RowDiff(DiffType.ONLY_SOURCE, "id=8", List.of()),
                 new RowDiff(DiffType.ONLY_TARGET, "id=9", List.of()));
         TableReport consistent = new TableReport("orders", TableStatus.CONSISTENT,
-                5000, 5000, 0, 0, null, List.of(), false);
+                5000, 5000, 0, 0, null, List.of(), false, 0);
         TableReport mismatch = new TableReport("users", TableStatus.MISMATCH,
-                5000, 4999, 2, 250, null, details, true);
+                5000, 4999, 2, 250, null, details, true, 100);
 
         String md = new MarkdownReportRenderer()
                 .render(new ReportModel(RUN_INFO, List.of(consistent, mismatch)));
@@ -53,13 +53,14 @@ class MarkdownReportRendererTest {
     @Test
     void failedTableCarriesErrorText() {
         TableReport failed = new TableReport("broken", TableStatus.FAILED,
-                -1, -1, -1, 0, "连接超时", List.of(), false);
+                -1, -1, -1, 0, "连接超时", List.of(), false, 0);
         String md = new MarkdownReportRenderer()
                 .render(new ReportModel(RUN_INFO, List.of(failed)));
         assertTrue(md.contains("| broken | 失败：连接超时 |"), md);
         assertTrue(md.contains("共 1 表，一致 0 表。"), md);
     }
 
+    /** 报告模型由引擎结果投影而来：差异行数取截断前全量，单表耗时原样带过去。 */
     @Test
     void builderUsesTotalDiffRowsForDetailsCount() {
         RowDiff detail = new RowDiff(DiffType.MISMATCH, "id=7", List.of());
@@ -75,6 +76,8 @@ class MarkdownReportRendererTest {
         assertEquals(42, table.detailsCount());
         assertTrue(table.detailsTruncated());
         assertEquals(List.of(detail), table.details());
+        // 单表耗时（HTML 报告的表级列表要显示它）
+        assertEquals(5, table.elapsedMillis());
     }
 
     @Test
@@ -86,7 +89,7 @@ class MarkdownReportRendererTest {
                 new RowDiff(DiffType.ONLY_SOURCE, "43", List.of()),
                 new RowDiff(DiffType.ONLY_TARGET, "44", List.of()));
         TableReport mismatch = new TableReport("orders", TableStatus.MISMATCH,
-                5000, 5000, 1, 3, null, details, false);
+                5000, 5000, 1, 3, null, details, false, 0);
 
         String md = new MarkdownReportRenderer()
                 .render(new ReportModel(RUN_INFO, List.of(mismatch)));
@@ -108,7 +111,7 @@ class MarkdownReportRendererTest {
     void rendersTruncationHintAfterDetailTable() {
         RowDiff detail = new RowDiff(DiffType.MISMATCH, "42", List.of(new ColumnDiff("amount", "100.5", "99.5")));
         TableReport truncated = new TableReport("orders", TableStatus.MISMATCH,
-                5000, 5000, 2, 2500, null, Collections.nCopies(1000, detail), true);
+                5000, 5000, 2, 2500, null, Collections.nCopies(1000, detail), true, 0);
 
         String md = new MarkdownReportRenderer()
                 .render(new ReportModel(RUN_INFO, List.of(truncated)));
@@ -126,7 +129,7 @@ class MarkdownReportRendererTest {
         RowDiff detail = new RowDiff(DiffType.MISMATCH, "a|b\\c\nd", List.of(
                 new ColumnDiff("col|name", "line1\r\nline2", "x\\y|z")));
         TableReport mismatch = new TableReport("orders", TableStatus.MISMATCH,
-                1, 1, 1, 1, null, List.of(detail), false);
+                1, 1, 1, 1, null, List.of(detail), false, 0);
 
         String md = new MarkdownReportRenderer()
                 .render(new ReportModel(RUN_INFO, List.of(mismatch)));
@@ -140,9 +143,9 @@ class MarkdownReportRendererTest {
     @Test
     void tableWithoutDiffRowsHasNoDetailSection() {
         TableReport consistent = new TableReport("orders", TableStatus.CONSISTENT,
-                5000, 5000, 0, 0, null, List.of(), false);
+                5000, 5000, 0, 0, null, List.of(), false, 0);
         TableReport failed = new TableReport("broken", TableStatus.FAILED,
-                -1, -1, -1, 0, "连接超时", List.of(), false);
+                -1, -1, -1, 0, "连接超时", List.of(), false, 0);
 
         String md = new MarkdownReportRenderer()
                 .render(new ReportModel(RUN_INFO, List.of(consistent, failed)));

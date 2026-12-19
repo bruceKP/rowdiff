@@ -14,7 +14,7 @@ public final class ReportModelBuilder {
         List<TableReport> tables = results.stream()
                 .map(r -> new TableReport(r.table(), r.status(), r.sourceRows(), r.targetRows(),
                         r.mismatchedChunks(), (int) r.totalDiffRows(), r.error(), r.details(),
-                        r.detailsTruncated()))
+                        r.detailsTruncated(), r.elapsedMillis()))
                 .toList();
         return new ReportModel(runInfo, tables);
     }

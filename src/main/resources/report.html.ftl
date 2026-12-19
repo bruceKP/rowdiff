@@ -46,7 +46,7 @@
 </ul>
 <#macro count number><#if number gte 0>${number?c}<#else>—</#if></#macro>
 <table id="tables">
-<thead><tr><th>表</th><th>状态</th><th>源行数</th><th>目标行数</th><th>不一致块</th><th>差异行数</th><th>明细</th></tr></thead>
+<thead><tr><th>表</th><th>状态</th><th>源行数</th><th>目标行数</th><th>不一致块</th><th>差异行数</th><th>耗时</th><th>明细</th></tr></thead>
 <tbody>
 <#list report.tables as table>
 <tr>
@@ -56,6 +56,7 @@
   <td class="num"><@count table.targetRows/></td>
   <td class="num"><@count table.mismatchedChunks/></td>
   <td class="num">${table.detailsCount?c}<#if table.detailsTruncated><span class="hint">（明细已截断，只保留前 ${(table.details![])?size} 行）</span></#if></td>
+  <td class="num"><#if table.elapsedMillis gt 0>${table.elapsedMillis?c} ms<#else>—</#if></td>
   <td><#if (table.details![])?size gt 0><button type="button" class="toggle" data-index="${table?index}" aria-expanded="false" aria-controls="details-${table?index}">展开明细</button><#else>—</#if></td>
 </tr>
 </#list>
@@ -65,6 +66,8 @@
 <script type="application/json" id="reportData">${reportJson?no_esc}</script>
 <script>
 /*<![CDATA[*/
+// 改完这段脚本后：运行 HtmlReportRendererTest，再用浏览器打开 target/html-report-sample.html，核对三件事——
+// 展开和收起是否正常、截断提示是否显示、恶意数据是否按文字原样显示（测试里没有脚本引擎，这三件只能人工看）。
 (function () {
   'use strict';
   var TYPE_TEXT = { ONLY_SOURCE: '仅源端有', ONLY_TARGET: '仅目标端有', MISMATCH: '两端不同' };
@@ -126,7 +129,7 @@
       panel.id = 'details-' + index;
       panel.className = 'detail';
       var holder = document.createElement('td');
-      holder.colSpan = 7;
+      holder.colSpan = 8;
       holder.appendChild(buildDetails(tables[index]));
       panel.appendChild(holder);
       button.closest('tr').after(panel);
