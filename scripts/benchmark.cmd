@@ -1,7 +1,7 @@
 @echo off
 rem rowdiff benchmark: compare the bench tables, REPEAT runs per diff rate.
 rem Every run leaves report\, console.log, gc.log and exitcode.txt under
-rem   %BENCH_OUT%\rate-<rate>\run-<n>   and appends its elapsed ms to times.csv.
+rem   %BENCH_OUT%\rate-<rate>\run-<n>   and records its elapsed ms in times.csv (a re-run rate replaces its rows); exit code 2 if a run fails.
 rem Usage (repo root; run "mvn package -DskipTests" and prepare the data first,
 rem see docs/benchmark.md):
 rem   scripts\benchmark.cmd            all three rates: 0, 0.001, 0.05
@@ -56,22 +56,28 @@ if not exist "%DM_DRIVER%" (
 set "RATES=%*"
 if not defined RATES set "RATES=0 0.001 0.05"
 set "SELF=%~f0"
+set "FAILED=0"
 if not exist "%BENCH_OUT%" mkdir "%BENCH_OUT%"
 set "TIMES=%BENCH_OUT%\times.csv"
 if not exist "%TIMES%" > "%TIMES%" echo rate,run,elapsed_ms,exit_code
 
 for %%r in (%RATES%) do (
+    findstr /v /b /c:"%%r," "%TIMES%" > "%TIMES%.tmp"
+    move /y "%TIMES%.tmp" "%TIMES%" >nul
     for /l %%i in (1,1,%REPEAT%) do (
         set "RUN_OUT=%BENCH_OUT%\rate-%%r\run-%%i"
         if exist "!RUN_OUT!" rmdir /s /q "!RUN_OUT!"
         mkdir "!RUN_OUT!"
+        set "ELAPSED=" & set "RC="
         for /f %%t in ('powershell -NoProfile -Command "[int](Measure-Command { & $env:SELF :once }).TotalMilliseconds"') do set "ELAPSED=%%t"
         set /p RC=<"!RUN_OUT!\exitcode.txt"
+        if not defined ELAPSED set "RC=NO-TIMING"
+        if not "!RC!"=="0" if not "!RC!"=="1" set "FAILED=2"
         echo rate %%r run %%i/%REPEAT%: !ELAPSED! ms, exit code !RC!, output in !RUN_OUT!
         >> "%TIMES%" echo %%r,%%i,!ELAPSED!,!RC!
     )
 )
-exit /b 0
+exit /b !FAILED!
 
 :once
 rem One timed run. Settings arrive as environment variables; elapsed = wall
