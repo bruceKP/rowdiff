@@ -1,5 +1,6 @@
 package io.github.brucekp.rowdiff.report;
 
+import io.github.brucekp.rowdiff.core.PasswordMasker;
 import io.github.brucekp.rowdiff.engine.Support.TableStatus;
 import io.github.brucekp.rowdiff.model.ColumnDiff;
 import io.github.brucekp.rowdiff.model.ReportModel;

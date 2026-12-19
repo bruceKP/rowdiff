@@ -1,5 +1,6 @@
 package io.github.brucekp.rowdiff.engine;
 
+import io.github.brucekp.rowdiff.core.PasswordMasker;
 import io.github.brucekp.rowdiff.model.ColumnSpec;
 import io.github.brucekp.rowdiff.model.NormalizeOptions;
 import io.github.brucekp.rowdiff.model.RowDiff;
@@ -57,13 +58,13 @@ public final class Support {
 
         /**
          * 控制台用的单行摘要：状态，加两端的行数与不一致块数；没有比对过的表写明原因
-         * （失败的表写失败原因，没有原因时写未知错误）。
+         * （失败的表写失败原因，没有原因时写未知错误）。原因来自异常信息，可能带着连接地址，写出前遮掉密码。
          */
         public String summary() {
             return switch (status) {
                 case CONSISTENT, MISMATCH -> status.label() + "（源 " + sourceRows + " 行 / 目标 " + targetRows
                         + " 行，不一致块 " + mismatchedChunks + "）";
-                default -> status.label() + "（" + (error == null ? "未知错误" : error) + "）";
+                default -> status.label() + "（" + PasswordMasker.mask(error == null ? "未知错误" : error) + "）";
             };
         }
     }

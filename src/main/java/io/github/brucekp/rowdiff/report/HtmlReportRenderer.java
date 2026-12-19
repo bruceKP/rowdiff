@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import freemarker.core.HTMLOutputFormat;
 import freemarker.template.Configuration;
 import freemarker.template.Template;
+import io.github.brucekp.rowdiff.core.PasswordMasker;
 import io.github.brucekp.rowdiff.model.ReportModel;
 
 import java.io.StringWriter;

@@ -1,6 +1,7 @@
 package io.github.brucekp.rowdiff;
 
 import io.github.brucekp.rowdiff.cli.RowdiffCommand;
+import io.github.brucekp.rowdiff.core.PasswordMasker;
 import io.github.brucekp.rowdiff.dialect.Dialect;
 import io.github.brucekp.rowdiff.dialect.Dialects;
 import io.github.brucekp.rowdiff.engine.CompareEngine;
@@ -19,7 +20,6 @@ import io.github.brucekp.rowdiff.model.RunInfo;
 import io.github.brucekp.rowdiff.model.TableSpec;
 import io.github.brucekp.rowdiff.report.HtmlReportRenderer;
 import io.github.brucekp.rowdiff.report.MarkdownReportRenderer;
-import io.github.brucekp.rowdiff.report.PasswordMasker;
 import io.github.brucekp.rowdiff.report.ReportModelBuilder;
 import picocli.CommandLine;
 
@@ -36,6 +36,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.UnaryOperator;
 import java.util.stream.Collectors;
 
 /**
@@ -52,8 +53,26 @@ public final class CliMain {
 
     /** 解析参数并执行；--help/--version 由 Picocli 处理并返回 0。 */
     public static int execute(String... args) {
+        return execute(factory -> factory, args);
+    }
+
+    /**
+     * 同上，但两端打开连接之前，连接工厂先交给 decorator 包一层。
+     * 正式入口不装饰；测试用它给真实连接加上故障（如关闭时抛异常），跑一次完整的运行。
+     */
+    static int execute(UnaryOperator<ConnectionFactory> decorator, String... args) {
         RowdiffCommand command = new RowdiffCommand();
         CommandLine commandLine = new CommandLine(command);
+        // Picocli 的解析错误会把出错的参数原文写进提示（如多出来的位置参数恰好是带密码的连接地址）：
+        // 打印前遮掉密码，其余与默认处理相同——提示保持英文，能给出建议就给建议、否则附用法说明，退出码 2
+        commandLine.setParameterExceptionHandler((ex, argv) -> {
+            CommandLine failing = ex.getCommandLine();
+            failing.getErr().println(failing.getColorScheme().errorText(PasswordMasker.mask(ex.getMessage())));
+            if (!CommandLine.UnmatchedArgumentException.printSuggestions(ex, failing.getErr())) {
+                failing.usage(failing.getErr(), failing.getColorScheme());
+            }
+            return failing.getCommandSpec().exitCodeOnInvalidInput();
+        });
         // 自定义执行策略后需自行处理 help/version（默认 RunLast 的策略里才做这件事）
         commandLine.setExecutionStrategy(parseResult -> {
             if (parseResult.isUsageHelpRequested()) {
@@ -64,7 +83,7 @@ public final class CliMain {
                 commandLine.printVersionHelp(System.out);
                 return 0;
             }
-            return run(command);
+            return run(command, decorator);
         });
         return commandLine.execute(args);
     }
@@ -73,16 +92,17 @@ public final class CliMain {
      * 执行策略出口：参数、装配、连接或 IO 出错统一归为退出码 2
      * （单张表的元数据问题已在逐表处理时记为该表失败）。错误提示可能原样带着连接地址，密码遮掉再输出。
      */
-    private static int run(RowdiffCommand command) {
+    private static int run(RowdiffCommand command, UnaryOperator<ConnectionFactory> decorator) {
         try {
-            return runChecked(command);
+            return runChecked(command, decorator);
         } catch (Exception e) {
             System.err.println("执行失败：" + PasswordMasker.mask(e.getMessage() == null ? e.toString() : e.getMessage()));
             return 2;
         }
     }
 
-    private static int runChecked(RowdiffCommand command) throws Exception {
+    private static int runChecked(RowdiffCommand command, UnaryOperator<ConnectionFactory> decorator)
+            throws Exception {
         requirePositive(command.chunkSize, "--chunk-size");
         requirePositive(command.parallel, "--parallel");
         requirePositive(command.maxConnections, "--max-connections");
@@ -99,10 +119,10 @@ public final class CliMain {
         long startedAt = System.currentTimeMillis();
         Dialect sourceDialect = Dialects.of(command.sourceUrl);
         Dialect targetDialect = Dialects.of(command.targetUrl);
-        ConnectionFactory sourceFactory = new DriverManagerConnectionFactory(
-                command.sourceUrl, command.sourceUser, command.sourcePass, sourceDialect.driverClass());
-        ConnectionFactory targetFactory = new DriverManagerConnectionFactory(
-                command.targetUrl, command.targetUser, command.targetPass, targetDialect.driverClass());
+        ConnectionFactory sourceFactory = decorator.apply(new DriverManagerConnectionFactory(
+                command.sourceUrl, command.sourceUser, command.sourcePass, sourceDialect.driverClass()));
+        ConnectionFactory targetFactory = decorator.apply(new DriverManagerConnectionFactory(
+                command.targetUrl, command.targetUser, command.targetPass, targetDialect.driverClass()));
         ProgressSink sink = new ConsoleProgressSink(tableNames);
         NormalizeOptions normalize = new NormalizeOptions(NormalizeOptions.DEFAULT.precision(),
                 ignoredColumns(command.ignoreColumns), command.includeLob);
@@ -112,7 +132,9 @@ public final class CliMain {
         List<TablePair> comparable = new ArrayList<>();
         List<Integer> positions = new ArrayList<>();
         // 元数据阶段：两端各开一个连接串行加载，各自取自己库里的表名和列名。
-        // 加载时遇到的问题只影响所在的那张表，其余的表照常比对
+        // 加载时遇到的问题只影响所在的那张表，其余的表照常比对。
+        // 加载全部成功之后关闭连接出错：忽略，结果与退出码和正常情况相同（与每张表比对用的连接同样处理）
+        boolean loaded = false;
         try (Connection source = sourceFactory.open(); Connection target = targetFactory.open()) {
             MetaLoader loader = new MetaLoader();
             for (int i = 0; i < tableNames.size(); i++) {
@@ -153,6 +175,12 @@ public final class CliMain {
                     results.set(i, withoutComparing(table, TableStatus.FAILED, e.getMessage(), sink));
                 }
             }
+            loaded = true;
+        } catch (Exception e) {
+            if (!loaded) {
+                throw e;
+            }
+            // 已全部加载成功：这个异常来自关闭连接，忽略
         }
         CompareOptions opts = new CompareOptions(command.maxDetail, normalize);
         List<TableResult> compared = new CompareEngine(command.chunkSize, command.parallel, command.maxConnections)

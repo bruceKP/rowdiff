@@ -86,6 +86,16 @@ class ConsoleProgressSinkTest {
         assertEquals(List.of("[1/2] 表 orders：失败（未知错误）"), lines());
     }
 
+    /** 失败原因来自异常信息，可能带着连接地址：写出到控制台之前遮掉密码（//用户名:密码@主机 与 password= 参数）。 */
+    @Test
+    void failureReasonIsMaskedBeforeItIsPrinted() {
+        sink.finished("orders", result("orders", TableStatus.FAILED, -1, -1, -1,
+                "连接失败：jdbc:mysql://root:pw-s3cret@src:3306/demo?password=param-s3cret"));
+
+        assertEquals(List.of("[1/2] 表 orders：失败（连接失败：jdbc:mysql://root:****@src:3306/demo?password=****）"),
+                lines());
+    }
+
     private static TableResult result(String table, TableStatus status, long sourceRows, long targetRows,
                                       long mismatchedChunks, String error) {
         return new TableResult(table, status, sourceRows, targetRows, mismatchedChunks,

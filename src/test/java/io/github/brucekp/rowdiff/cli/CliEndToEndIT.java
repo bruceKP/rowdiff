@@ -2,6 +2,7 @@ package io.github.brucekp.rowdiff.cli;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.github.brucekp.rowdiff.CliMain;
+import io.github.brucekp.rowdiff.ConnectionFaults;
 import io.github.brucekp.rowdiff.demo.DemoDataGenerator;
 import io.github.brucekp.rowdiff.engine.Support.TableStatus;
 import io.github.brucekp.rowdiff.model.ReportModel;
@@ -341,7 +342,7 @@ class CliEndToEndIT {
         String table = "pk_ignored";
         createTable(table, "id BIGINT PRIMARY KEY, v VARCHAR(20)");
 
-        Output output = run(withOptions(new String[]{"--ignore-columns", "v,ID"}, table));
+        Output output = run(() -> CliMain.execute(withOptions(new String[]{"--ignore-columns", "v,ID"}, table)));
 
         assertEquals(2, output.exit(), output.stderr());
         assertEquals("执行失败：--ignore-columns 不能包含主键列：表 pk_ignored 的主键列 id", output.stderr().trim());
@@ -476,6 +477,80 @@ class CliEndToEndIT {
         assertFalse(html.contains("rowdiff:rowdiff@"), html);
     }
 
+    // ---- 连接故障：关闭失败不改写已经得出的结果，其余照旧 ----
+
+    /**
+     * 连接读取正常、关闭时抛异常：整次运行的报告与退出码和正常情况相同。
+     * 元数据阶段的两个连接和每张表比对用的连接都是这样——关闭失败只记录，不改写任何结果。
+     */
+    @Test
+    void connectionsThatFailToCloseDoNotChangeTheRun() throws Exception {
+        String consistent = "close_ok";
+        String different = "close_diff";
+        createTable(consistent, "id BIGINT PRIMARY KEY, v VARCHAR(20)");
+        createTable(different, "id BIGINT PRIMARY KEY, v VARCHAR(20)");
+        exec(SOURCE, "INSERT INTO " + different + " VALUES (1, 'same'), (2, 'source')");
+        exec(TARGET, "INSERT INTO " + different + " VALUES (1, 'same'), (2, 'target')");
+
+        int exit = CliMain.execute(args(consistent, different));
+        String normal = Files.readString(outDir.resolve("report.md"));
+
+        int failingClose = ConnectionFaults.execute("close", "关闭连接失败（模拟）", args(consistent, different));
+
+        String md = Files.readString(outDir.resolve("report.md"));
+        assertEquals(1, exit, normal);
+        assertEquals(exit, failingClose, md);
+        assertEquals(reportBody(normal), reportBody(md), md);
+    }
+
+    /** 连接打不开、读取元数据本身出错：整次运行仍以 2 结束，不生成报告。 */
+    @Test
+    void connectionProblemsBeforeComparingStillFailTheRun() throws Exception {
+        String table = "orders_connect";
+        createTable(table, "id BIGINT PRIMARY KEY, v VARCHAR(20)");
+
+        Output cannotOpen = run(() -> ConnectionFaults.executeOpeningFails("连接被拒绝（模拟）", args(table)));
+        assertEquals(2, cannotOpen.exit(), cannotOpen.stderr());
+        assertEquals("执行失败：连接被拒绝（模拟）", cannotOpen.stderr().trim());
+
+        Output cannotRead = run(() -> ConnectionFaults.execute("getMetaData", "读取元数据失败（模拟）", args(table)));
+        assertEquals(2, cannotRead.exit(), cannotRead.stderr());
+        assertEquals("执行失败：读取元数据失败（模拟）", cannotRead.stderr().trim());
+        assertFalse(Files.exists(outDir.resolve("report.md")), "整次运行失败时不生成报告");
+    }
+
+    /**
+     * 失败原因来自异常信息，可能带着连接地址：逐表的进度行、表级汇总、两种报告里都看不到密码。
+     * 这里让比对的第一条查询抛出带地址的异常，使这张表带上这样的失败原因。
+     */
+    @Test
+    void failureReasonWithPasswordIsMaskedOnConsoleAndInReports() throws Exception {
+        String table = "orders_leak";
+        createTable(table, "id BIGINT PRIMARY KEY, v VARCHAR(20)");
+        int[] exit = new int[1];
+        String stdout = captureStdout(() -> exit[0] = ConnectionFaults.execute("createStatement",
+                "查询失败：jdbc:mysql://root:pw-s3cret@src:3306/demo?password=param-s3cret", args(table)));
+
+        String masked = "查询失败：jdbc:mysql://root:****@src:3306/demo?password=****";
+        assertEquals(2, exit[0], stdout);
+        assertFalse(stdout.contains("pw-s3cret") || stdout.contains("param-s3cret"), stdout);
+        assertTrue(stdout.contains("[1/1] 表 " + table + "：失败（" + masked + "）"), stdout);
+        assertTrue(stdout.contains("  " + table + "：失败（" + masked + "）"), stdout);
+        String md = Files.readString(outDir.resolve("report.md"));
+        String html = Files.readString(outDir.resolve("report.html"));
+        for (String report : List.of(md, html)) {
+            assertFalse(report.contains("pw-s3cret") || report.contains("param-s3cret"), report);
+        }
+        assertTrue(md.contains("| " + table + " | 失败：" + masked + " |"), md);
+    }
+
+    /** 报告里与运行时刻、耗时无关的内容：两次运行除这两项外应逐行相同。 */
+    private static String reportBody(String md) {
+        return md.lines()
+                .filter(l -> !l.startsWith("- 生成时间") && !l.startsWith("- 耗时"))
+                .reduce("", (all, line) -> all + line + "\n");
+    }
+
     /** 在基础参数之后追加额外的选项（如 --include-lob）。 */
     private String[] withOptions(String[] extraOptions, String... tables) {
         String[] args = args(tables);
@@ -493,8 +568,8 @@ class CliEndToEndIT {
         }
     }
 
-    /** 跑一次 CLI，同时捕获标准输出与错误输出（跑完恢复）。 */
-    private static Output run(String[] args) {
+    /** 跑一次 action（通常是一次完整的运行），同时捕获标准输出与错误输出（跑完恢复）。 */
+    private static Output run(IntSupplier action) {
         PrintStream originalOut = System.out;
         PrintStream originalErr = System.err;
         ByteArrayOutputStream outBuffer = new ByteArrayOutputStream();
@@ -503,7 +578,7 @@ class CliEndToEndIT {
         System.setOut(new PrintStream(outBuffer, true, StandardCharsets.UTF_8));
         System.setErr(new PrintStream(errBuffer, true, StandardCharsets.UTF_8));
         try {
-            exit[0] = CliMain.execute(args);
+            exit[0] = action.getAsInt();
         } finally {
             System.setOut(originalOut);
             System.setErr(originalErr);

@@ -1,4 +1,4 @@
-package io.github.brucekp.rowdiff.report;
+package io.github.brucekp.rowdiff.core;
 
 import io.github.brucekp.rowdiff.model.ReportModel;
 import io.github.brucekp.rowdiff.model.RunInfo;
@@ -8,8 +8,9 @@ import java.util.List;
 import java.util.regex.Pattern;
 
 /**
- * 连接地址里的密码遮盖。连接地址可能带着密码（MySQL 的 //用户名:密码@主机，以及 password= 参数），
- * 错误信息里也可能原样带着连接地址，所以报告与控制台的错误提示写出这些文字之前都先经过这里。
+ * 连接地址里的密码遮盖，放在 core 是因为报告（report）与控制台（engine、入口）都要用同一份。
+ * 连接地址可能带着密码（MySQL 的 //用户名:密码@主机，以及 password= 参数），
+ * 失败原因与参数解析的报错里也可能原样带着连接地址，所以这些文字写到报告或控制台之前都先经过这里。
  * 写法有两种：password= 参数的值，以及 //用户名:密码@主机 里用户名后的密码。
  */
 public final class PasswordMasker {

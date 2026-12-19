@@ -14,6 +14,7 @@ import java.util.Arrays;
 import java.util.function.IntSupplier;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class CliSmokeTest {
@@ -95,6 +96,45 @@ class CliSmokeTest {
     /** 错误输出的最后一行（前面可能夹着测试环境自己打到 stderr 的告警）。 */
     private static String lastLine(String stderr) {
         return stderr.lines().reduce("", (previous, line) -> line);
+    }
+
+    /** 必填项齐全的基础参数：用来构造「多出来一个位置参数」这类解析错误。 */
+    private static final String[] COMPLETE = {"--source-url", "jdbc:mysql://localhost/source",
+            "--target-url", "jdbc:mysql://localhost/target", "-t", "orders"};
+
+    /**
+     * Picocli 的解析错误会把出错的参数原文写进提示——多出来的位置参数恰好是带密码的连接地址时，
+     * 打印前遮掉密码；退出码仍是 2，用法说明照默认行为附上。
+     */
+    @Test
+    void passwordInUnmatchedArgumentIsMaskedInParseError() {
+        int[] exit = new int[1];
+        String stderr = plain(captureStderr(() -> exit[0] = CliMain.execute(with(COMPLETE,
+                "jdbc:mysql://root:s3cret-pw@src:3306/demo?password=param-pw"))));
+
+        assertEquals(2, exit[0]);
+        assertFalse(stderr.contains("s3cret-pw"), stderr);
+        assertFalse(stderr.contains("param-pw"), stderr);
+        assertTrue(stderr.contains("Unmatched argument at index 6: 'jdbc:mysql://root:****@src:3306/demo?password=****"),
+                stderr);
+        assertTrue(stderr.contains("Usage: rowdiff"), stderr);
+    }
+
+    /** 解析错误的其余输出沿用 Picocli 的默认行为：认不出的选项给出建议，这时不附用法说明。 */
+    @Test
+    void parseErrorKeepsPicocliSuggestions() {
+        int[] exit = new int[1];
+        String stderr = plain(captureStderr(() -> exit[0] = CliMain.execute(with(COMPLETE, "--include-lb"))));
+
+        assertEquals(2, exit[0]);
+        assertTrue(stderr.contains("Unknown option: '--include-lb'"), stderr);
+        assertTrue(stderr.contains("Possible solutions: --include-lob"), stderr);
+        assertFalse(stderr.contains("Usage: rowdiff"), stderr);
+    }
+
+    /** 去掉终端颜色转义序列：Picocli 在有的环境下会给提示和用法说明加颜色，断言只看文字。 */
+    private static String plain(String text) {
+        return text.replaceAll("\u001b\\[[0-9;]*m", "");
     }
 
     /** 数据库连不上的基础参数：参数校验的用例用它们证明报错发生在连接数据库之前。 */
