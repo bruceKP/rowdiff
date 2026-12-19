@@ -1,12 +1,18 @@
 package io.github.brucekp.rowdiff.cli;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
 import io.github.brucekp.rowdiff.CliMain;
 import io.github.brucekp.rowdiff.demo.DemoDataGenerator;
+import io.github.brucekp.rowdiff.engine.Support.TableStatus;
+import io.github.brucekp.rowdiff.model.ReportModel;
+import io.github.brucekp.rowdiff.model.TableReport;
+import io.github.brucekp.rowdiff.report.HtmlReportParsing;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.testcontainers.containers.MySQLContainer;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
+import org.w3c.dom.Document;
 
 import java.io.ByteArrayOutputStream;
 import java.io.PrintStream;
@@ -17,13 +23,14 @@ import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.ResultSet;
 import java.sql.Statement;
+import java.util.List;
 import java.util.function.IntSupplier;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-/** CLI 端到端：双 MySQL 容器 → execute 全链路 → report.md + 退出码 0/1/2。 */
+/** CLI 端到端：双 MySQL 容器 → execute 全链路 → report.md + report.html + 退出码 0/1/2。 */
 @Testcontainers
 class CliEndToEndIT {
 
@@ -61,6 +68,12 @@ class CliEndToEndIT {
         assertTrue(md.contains("| " + table + " | 一致 | 5000 | 5000 | 0 | 0 |"), md);
         assertTrue(stdout.contains(table), stdout);
         assertTrue(stdout.contains("报告已写入"), stdout);
+        // 同一次运行在同一目录下还写出 report.html：文件是结构完好的文档，表级汇总里有这张表
+        Path htmlReport = outDir.resolve("report.html");
+        assertTrue(Files.exists(htmlReport), "report.html 应落盘");
+        String html = Files.readString(htmlReport);
+        Document page = HtmlReportParsing.parse(html);
+        assertEquals(List.of(table, "一致", "5000", "5000", "0", "0", "—"), HtmlReportParsing.rowCells(page, table), html);
     }
 
     @Test
@@ -86,6 +99,16 @@ class CliEndToEndIT {
         assertTrue(hasLine(md, "| MISMATCH | " + id + " | status | (ACTIVE|INACTIVE) | corrupted0 |"), md);
         assertTrue(hasLine(md, "| MISMATCH | " + id + " | amount | [0-9]+(\\.[0-9]+)? | [0-9]+(\\.[0-9]+)? |"), md);
         assertTrue(hasLine(md, "| MISMATCH | " + id + " | created_at | [^|]+ | [^|]+ |"), md);
+        // HTML 报告里嵌入的数据与 Markdown 报告同口径：状态不一致、全量差异行数、每个被篡改的行 4 个列级差异
+        String html = Files.readString(outDir.resolve("report.html"));
+        ReportModel model = new ObjectMapper().readValue(
+                HtmlReportParsing.embeddedJson(HtmlReportParsing.parse(html)), ReportModel.class);
+        assertEquals(1, model.tables().size(), html);
+        TableReport report = model.tables().get(0);
+        assertEquals(TableStatus.MISMATCH, report.status());
+        assertEquals(mutated, report.detailsCount());
+        assertEquals(mutated, report.details().size());
+        assertEquals(4, report.details().get(0).columns().size());
     }
 
     /**

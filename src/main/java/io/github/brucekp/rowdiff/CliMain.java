@@ -16,6 +16,7 @@ import io.github.brucekp.rowdiff.model.NormalizeOptions;
 import io.github.brucekp.rowdiff.model.ReportModel;
 import io.github.brucekp.rowdiff.model.RunInfo;
 import io.github.brucekp.rowdiff.model.TableSpec;
+import io.github.brucekp.rowdiff.report.HtmlReportRenderer;
 import io.github.brucekp.rowdiff.report.MarkdownReportRenderer;
 import io.github.brucekp.rowdiff.report.ReportModelBuilder;
 import picocli.CommandLine;
@@ -142,7 +143,10 @@ public final class CliMain {
         ReportModel model = new ReportModelBuilder().build(runInfo, results);
         Files.createDirectories(outDir);
         Files.writeString(reportPath, new MarkdownReportRenderer().render(model), StandardCharsets.UTF_8);
-        printSummary(results, reportPath);
+        // 自包含的 HTML 报告与 Markdown 报告写在同一目录，同一次运行一起生成
+        Path htmlReportPath = outDir.resolve("report.html");
+        Files.writeString(htmlReportPath, new HtmlReportRenderer().render(model), StandardCharsets.UTF_8);
+        printSummary(results, reportPath, htmlReportPath);
         return exitCode(results);
     }
 
@@ -191,12 +195,13 @@ public final class CliMain {
         return result;
     }
 
-    private static void printSummary(List<TableResult> results, Path reportPath) {
+    private static void printSummary(List<TableResult> results, Path reportPath, Path htmlReportPath) {
         System.out.println("表级汇总：");
         for (TableResult result : results) {
             System.out.println("  " + result.table() + "：" + result.summary());
         }
         System.out.println("报告已写入：" + reportPath);
+        System.out.println("HTML 报告已写入：" + htmlReportPath);
     }
 
     /** T5 口径：任一表非 CONSISTENT → 1；T10 再细分 FAILED/MISSING_TABLE。 */
