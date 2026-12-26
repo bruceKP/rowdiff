@@ -32,8 +32,9 @@ public final class HtmlReportRenderer {
         configuration.setOutputFormat(HTMLOutputFormat.INSTANCE);
         Template template = configuration.getTemplate("report.html.ftl", "UTF-8");
         StringWriter out = new StringWriter();
-        // 模板显示的表与状态取自同一段 JSON：页面和数据块不会对不上
-        template.process(Map.of("report", JSON.readValue(json, OBJECT), "reportJson", json), out);
+        // 模板显示的表与状态取自同一段 JSON：页面和数据块不会对不上；开始时间与 Markdown 报告取同一段文字
+        template.process(Map.of("report", JSON.readValue(json, OBJECT), "reportJson", json,
+                "startTime", MarkdownReportRenderer.startTime(report.runInfo().startedAtMillis())), out);
         return out.toString();
     }
 }

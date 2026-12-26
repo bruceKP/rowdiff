@@ -40,7 +40,7 @@
 <ul id="runInfo">
   <li>源库：<code>${report.runInfo.sourceUrl}</code></li>
   <li>目标库：<code>${report.runInfo.targetUrl}</code></li>
-  <li>开始时间：${report.runInfo.startedAtMillis?number_to_datetime?iso_local}</li>
+  <li>开始时间：${startTime}</li>
   <li>耗时：${report.runInfo.elapsedMillis?c} ms / 分块大小：${report.runInfo.chunkSize?c}</li>
   <li>Markdown 报告：<code>${report.runInfo.reportPath}</code></li>
 </ul>

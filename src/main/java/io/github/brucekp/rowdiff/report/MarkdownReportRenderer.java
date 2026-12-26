@@ -21,10 +21,17 @@ import java.util.List;
 public final class MarkdownReportRenderer {
 
     /**
-     * 开始时间的写法，与 HTML 报告相同：比对开始的时刻按 JVM 默认时区显示，带时区偏移，精确到秒。
-     * 小写的 xxx 在零偏移时也写成 +00:00（HTML 报告里 FreeMarker 的 iso_local 就是这样写的），不写成 Z。
+     * 开始时间的写法，Markdown 与 HTML 报告共用这一份（HTML 报告经 {@link #startTime(long)} 取同一段文字）：
+     * 比对开始的时刻按 JVM 默认时区显示，带时区偏移，精确到秒。
+     * 小写的 xxx 在零偏移时也写成 +00:00，不写成 Z。不要改回在模板里用 FreeMarker 自己的日期格式化
+     * （iso_local、X）：它们在零偏移时写的是 Z，只在默认时区是 UTC 的环境里与这里不同（UTC+8 下两种写法碰巧一样）。
      */
     private static final DateTimeFormatter START_TIME = DateTimeFormatter.ofPattern("uuuu-MM-dd'T'HH:mm:ssxxx");
+
+    /** 开始时间的文字：两种报告都只从这里取，写法只在这一处定义。 */
+    static String startTime(long startedAtMillis) {
+        return START_TIME.format(Instant.ofEpochMilli(startedAtMillis).atZone(ZoneId.systemDefault()));
+    }
 
     public String render(ReportModel report) {
         // 连接地址与错误信息里可能带着密码，写出前遮掉（与 HTML 报告共用同一处）
@@ -33,7 +40,7 @@ public final class MarkdownReportRenderer {
         StringBuilder out = new StringBuilder();
         out.append("# rowdiff 校验报告\n\n");
         out.append("- 开始时间：")
-                .append(START_TIME.format(Instant.ofEpochMilli(info.startedAtMillis()).atZone(ZoneId.systemDefault())))
+                .append(startTime(info.startedAtMillis()))
                 .append('\n');
         out.append("- 报告文件：").append(info.reportPath()).append('\n');
         out.append("- 源库：").append(info.sourceUrl())
