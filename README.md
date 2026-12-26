@@ -8,8 +8,9 @@
 **English summary.** rowdiff is a JDK 21 command-line tool that checks whether the same tables hold
 the same rows in two databases, MySQL and Dameng (DM8). It compares row counts first, then a hash per
 block of rows ordered by primary key, and finally the individual rows and columns that differ. It
-writes a Markdown report and a self-contained HTML report, and exits with 0 when everything matches,
-1 when something differs and 2 when the run itself failed, so a pipeline can gate on it.
+writes a Markdown report and a self-contained HTML report. Its exit code tells a pipeline what
+happened: 0 when every table matches, 1 when a table differs or is missing (even if other tables
+failed), 2 when tables failed and nothing differs or is missing, or when the run itself failed.
 
 ## 报告与快速开始
 
@@ -49,8 +50,12 @@ start target\demo-report\report.html
 
 `timeout` 那一行是在等 MySQL 完成第一次启动的初始化（本机实测约 8 秒）。如果造数那一步报
 `Communications link failure`，是 MySQL 还没就绪：等一会儿，把造数和后面的命令重跑一遍即可。`scripts\demo.cmd`
-没有这个问题，它只等到两个数据库能登录为止。Linux 和 macOS 上把 classpath 里的分号换成冒号，`timeout` 换成
-`sleep 20`。报告写在 `target\demo-report\`，`report.html` 和 `report.md` 各一份。
+没有这个问题，它只等到两个数据库能登录为止。报告写在 `target\demo-report\`，`report.html` 和 `report.md` 各一份。
+
+上面这段是 Windows cmd 的写法，只在 Windows 上运行过。Linux 和 macOS 上做法相同，但有几处不一样：类路径的
+分隔符用 `:` 而不是 `;`；路径用 `/` 而不是 `\`；驱动路径写成
+`DM="$HOME/.m2/repository/com/dameng/DmJdbcDriver18/8.1.3.140/DmJdbcDriver18-8.1.3.140.jar"`，引用时写 `$DM`；
+等待用 `sleep 20`；打开报告用 `open`（macOS）或 `xdg-open`（Linux）。这些系统上的写法没有运行过。
 
 比对结束时控制台打出每张表的结果：
 
@@ -282,8 +287,9 @@ mvn -Pdm test
 - **`--max-connections` 限制的是同时执行的查询数，不是连接数。** 每张正在比对的表占两个连接（源端、目标端各一个），
   所以比对期间的连接数约为并行表数的 2 倍；比对前读元数据时两端各用一个连接。
 - **密码遮盖有边界。** 连接地址里的密码写进报告和控制台之前会换成 `****`，包括 `password=` 参数的值和
-  `://用户:密码@主机` 里的密码。下面三种情况遮不到：密码里有未经 URL 编码的 `/`、`?`、`#`；地址里没有 `://`；
-  MySQL 的 `address=(host=…)(password=…)` 写法。所以请用 `--source-pass`、`--target-pass` 传密码。
+  `://用户:密码@主机` 里的密码。遮不到的情况有四种：`://用户:密码@主机` 里的密码含未经 URL 编码的 `/`、`?`、
+  `#`；地址里没有 `://`（这时用户信息里的密码不遮）；`password=` 的值里含未经编码的 `&`，`&` 后面的部分会原样
+  留下；MySQL 的 `address=(host=…)(password=…)` 写法。所以请用 `--source-pass`、`--target-pass` 传密码。
 - **主键列不能写进 `--ignore-columns`。** 写进去会让整次运行报参数错误并返回 2。
 
 ## 许可

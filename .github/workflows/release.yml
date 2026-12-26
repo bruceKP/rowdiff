@@ -1,4 +1,4 @@
-# Release: build the fat jar on every v* tag and attach it to the GitHub release.
+# 发版：每推送一个 v* 标签就构建 fat jar，并把它附到对应的 GitHub Release 上。
 name: release
 
 on:
@@ -21,7 +21,9 @@ jobs:
           cache: maven
       - name: Build
         run: mvn -B --no-transfer-progress package
+      # 找不到要上传的文件时让这一步失败，而不是悄悄发一个没有附件的 Release。
       - name: Attach rowdiff.jar to the release
         uses: softprops/action-gh-release@v2
         with:
           files: target/rowdiff.jar
+          fail_on_unmatched_files: true

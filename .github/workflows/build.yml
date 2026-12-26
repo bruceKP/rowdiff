@@ -1,6 +1,6 @@
-# Continuous integration: the regression tests run on every push and pull request.
-# The Dameng group (tests tagged "dm") is not part of it. It needs the proprietary
-# Dameng JDBC driver and a local Dameng instance: mvn -Pdm test
+# 持续集成：每次 push 和 pull request 都跑一遍回归测试。
+# 达梦那组测试（标签 "dm"）不在这里跑：它需要专有的达梦 JDBC 驱动和本机的达梦实例，
+# 在本地用 mvn -Pdm test 运行。
 name: build
 
 on:
@@ -11,6 +11,8 @@ jobs:
   test:
     name: Regression tests (JDK 21)
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
@@ -18,7 +20,7 @@ jobs:
           distribution: temurin
           java-version: "21"
           cache: maven
-      # Maven's default selection only picks classes named *Test. The Testcontainers
-      # integration tests end in *IT, so they are listed explicitly.
+      # Maven 默认只选名字以 Test 结尾的类；基于 Testcontainers 的集成测试类以 IT 结尾，
+      # 必须在这里显式列出。
       - name: Run regression tests
         run: mvn -B --no-transfer-progress test -Dtest='*Test,TableComparatorIT,CliEndToEndIT,CliParallelIT'

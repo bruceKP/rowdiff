@@ -116,7 +116,7 @@
 
 4. 读数：`target\benchmark\times.csv` 是每次运行的毫秒数（`rate,run,elapsed_ms,exit_code`），每次运行的输出在 `target\benchmark\rate-R\run-N\`：`report\report.md` 是报告，`console.log` 是控制台输出，`gc.log` 是 GC 日志。峰值堆占用取 `gc.log` 里形如 `Pause Young (Normal) (G1 Evacuation Pause) 332M->40M(512M)` 的各行中箭头前的最大值。`times.csv` 的 `elapsed_ms` 可能为空，这时 `exit_code` 一栏记为 `NO-TIMING`；有运行失败时脚本以退出码 2 结束（`elapsed_ms` 为空的运行同样算失败）。
 
-本文的原始输出（报告、控制台日志、GC 日志、计时、计数代理的明细）保存在测量机器的 `.superpowers\sdd\2026-12-03-rowdiff-v0.1\t11-evidence\` 下，这个目录不进仓库。
+本文的原始输出（报告、控制台日志、GC 日志、计时、计数代理的明细）仅保存在测量机器本地的证据目录里，没有入库。
 
 ## 6. 局限
 

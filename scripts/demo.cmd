@@ -72,6 +72,9 @@ echo Seeding %ROWS% rows into Dameng, diff rate %DIFF_RATE% ...
 if errorlevel 1 goto seed_failed
 
 rem ---- 5. compare the two sides
+rem a report left by an earlier run must not pass for this run's result: it is
+rem removed here, so rowdiff either writes a new one or nothing gets opened
+if exist "%OUT%\report.html" del /q "%OUT%\report.html"
 echo Comparing table %TABLE% ...
 "%JAVA%" -cp "%JAR%;%DM_DRIVER%" io.github.brucekp.rowdiff.CliMain --source-url "%SOURCE_URL%" --source-user "%SOURCE_USER%" --source-pass "%SOURCE_PASS%" --target-url "%TARGET_URL%" --target-user "%TARGET_USER%" --target-pass "%TARGET_PASS%" -t %TABLE% --out "%OUT%"
 set "RC=%errorlevel%"
@@ -99,7 +102,8 @@ echo or point DM_DRIVER in the settings block at your DmJdbcDriver18 jar.
 exit /b 2
 
 :db_timeout
-echo The database did not answer within %DB_TIMEOUT% seconds.
+echo The database did not answer within %DB_TIMEOUT% seconds. Output of the last attempt:
+type "%PROBE_LOG%"
 echo Check the containers with: %COMPOSE% ps
 exit /b 2
 
@@ -114,14 +118,17 @@ exit /b 2
 rem Wait until a database accepts logins. Arguments, in order: name, JDBC URL,
 rem user, password. rowdiff itself is the probe: asked to compare a table
 rem that does not exist, it exits with 1 as soon as the database answers and
-rem with 2 while it does not. The probe report goes to a separate folder.
+rem with 2 while it does not. The probe report goes to a separate folder, and
+rem the output of the last attempt is kept in a log file so that a timeout
+rem can show why (the target folder exists: it holds the fat jar).
 :wait_db
 set "PROBE_OUT=%ROOT%\target\demo-probe"
+set "PROBE_LOG=%ROOT%\target\demo-last-probe.log"
 set /a WAITED=0
 set /a PINGS=%POLL_SECONDS%+1
 echo Waiting for %~1 to accept connections, up to %DB_TIMEOUT% seconds ...
 :wait_again
-"%JAVA%" -cp "%JAR%;%DM_DRIVER%" io.github.brucekp.rowdiff.CliMain --source-url "%~2" --source-user "%~3" --source-pass "%~4" --target-url "%~2" --target-user "%~3" --target-pass "%~4" -t rowdiff_is_waiting --out "%PROBE_OUT%" >nul 2>&1
+"%JAVA%" -cp "%JAR%;%DM_DRIVER%" io.github.brucekp.rowdiff.CliMain --source-url "%~2" --source-user "%~3" --source-pass "%~4" --target-url "%~2" --target-user "%~3" --target-pass "%~4" -t rowdiff_is_waiting --out "%PROBE_OUT%" > "%PROBE_LOG%" 2>&1
 if not errorlevel 2 exit /b 0
 if %WAITED% geq %DB_TIMEOUT% exit /b 1
 rem ping as a sleep: timeout.exe stops at once when stdin is redirected
