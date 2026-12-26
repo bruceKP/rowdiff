@@ -1,6 +1,7 @@
 package io.github.brucekp.rowdiff.engine;
 
 import io.github.brucekp.rowdiff.core.PasswordMasker;
+import io.github.brucekp.rowdiff.dialect.Dialect;
 import io.github.brucekp.rowdiff.model.ColumnSpec;
 import io.github.brucekp.rowdiff.model.NormalizeOptions;
 import io.github.brucekp.rowdiff.model.RowDiff;
@@ -124,17 +125,28 @@ public final class Support {
         }
     }
 
-    /** 每张表比对时各自打开连接的工厂（并行比对的多张表不共用连接）。 */
+    /**
+     * 每张表比对时各自打开连接的工厂（并行比对的多张表不共用连接）。
+     */
     @FunctionalInterface
     public interface ConnectionFactory {
         Connection open() throws Exception;
     }
 
-    public record DriverManagerConnectionFactory(String url, String user, String pass, String driverClass)
+    /**
+     * 用 DriverManager 打开连接的工厂。driver 是这个连接地址对应的方言，驱动类和驱动缺失时的提示都从它这里取。
+     */
+    public record DriverManagerConnectionFactory(String url, String user, String pass, Dialect driver)
             implements ConnectionFactory {
         @Override
         public Connection open() throws Exception {
-            Class.forName(driverClass);
+            try {
+                Class.forName(driver.driverClass());
+            } catch (ClassNotFoundException e) {
+                // ClassNotFoundException 的消息只有类名，使用者看不出该做什么：写明驱动不在 classpath 里，并附上方言给的提示
+                throw new IllegalStateException("JDBC 驱动 " + driver.driverClass() + " 不在 classpath 里。"
+                        + driver.missingDriverHint(), e);
+            }
             return DriverManager.getConnection(url, user, pass);
         }
 
@@ -142,7 +154,7 @@ public final class Support {
         @Override
         public String toString() {
             return getClass().getSimpleName() + "[url=" + url + ", user=" + user + ", pass=****, driverClass="
-                    + driverClass + "]";
+                    + driver.driverClass() + "]";
         }
     }
 }

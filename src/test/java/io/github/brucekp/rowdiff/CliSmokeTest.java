@@ -3,8 +3,12 @@ package io.github.brucekp.rowdiff;
 import io.github.brucekp.rowdiff.cli.RowdiffCommand;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.w3c.dom.Document;
+import org.w3c.dom.Node;
+import org.w3c.dom.NodeList;
 import picocli.CommandLine;
 
+import javax.xml.parsers.DocumentBuilderFactory;
 import java.io.ByteArrayOutputStream;
 import java.io.PrintStream;
 import java.nio.charset.StandardCharsets;
@@ -15,6 +19,7 @@ import java.util.function.IntSupplier;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class CliSmokeTest {
@@ -23,6 +28,35 @@ class CliSmokeTest {
     void versionExitsZeroAndPrintsVersion() {
         String stdout = captureStdout(() -> CliMain.execute("--version"));
         assertEquals("rowdiff 0.1.0", stdout.trim());
+    }
+
+    /**
+     * --version 打印的版本写在 RowdiffCommand 的注解里，发布物的版本写在 pom.xml 里，两处各自维护。
+     * 只改其中一处，--version 就会与发布物对不上：这里读项目根目录的 pom.xml，断言两处一致。
+     */
+    @Test
+    void versionPrintedMatchesPom() throws Exception {
+        Path projectRoot = Path.of(System.getProperty("user.dir")).toAbsolutePath();
+        while (projectRoot != null && !Files.exists(projectRoot.resolve("pom.xml"))) {
+            projectRoot = projectRoot.getParent();
+        }
+        assertNotNull(projectRoot, "从当前目录向上找不到 pom.xml");
+        Document pom = DocumentBuilderFactory.newInstance().newDocumentBuilder()
+                .parse(projectRoot.resolve("pom.xml").toFile());
+        // 直接挂在 project 下的 version 是项目自身的版本；父项目的版本在 project/parent 下，是另一个元素
+        String projectVersion = null;
+        NodeList versions = pom.getElementsByTagName("version");
+        for (int i = 0; i < versions.getLength(); i++) {
+            Node version = versions.item(i);
+            if (version.getParentNode() == pom.getDocumentElement()) {
+                projectVersion = version.getTextContent().trim();
+            }
+        }
+        assertNotNull(projectVersion, "pom.xml 里没有项目自身的 <version>");
+
+        String printed = captureStdout(() -> CliMain.execute("--version")).trim();
+
+        assertEquals("rowdiff " + projectVersion, printed);
     }
 
     @Test

@@ -2,10 +2,10 @@ package io.github.brucekp.rowdiff.demo;
 
 import io.github.brucekp.rowdiff.dialect.Dialect;
 import io.github.brucekp.rowdiff.dialect.Dialects;
+import io.github.brucekp.rowdiff.engine.Support.DriverManagerConnectionFactory;
 
 import java.math.BigDecimal;
 import java.sql.Connection;
-import java.sql.DriverManager;
 import java.sql.PreparedStatement;
 import java.sql.Statement;
 import java.util.Random;
@@ -42,11 +42,13 @@ public final class DemoDataGenerator {
         return arg(args, "--table", "orders");
     }
 
+    /**
+     * 打开造数用的连接。与比对入口用同一个连接工厂：驱动类不在 classpath 里时，得到的是同一句带 -cp 写法的提示。
+     */
     static Connection open(String url, String user, String pass) throws Exception {
-        Class.forName(Dialects.of(url).driverClass());
         String jdbcUrl = url.contains("?") ? url
                 : url + "?useServerPrepStmts=false&rewriteBatchedStatements=true";
-        return DriverManager.getConnection(jdbcUrl, user, pass);
+        return new DriverManagerConnectionFactory(jdbcUrl, user, pass, Dialects.of(url)).open();
     }
 
     private static String arg(String[] args, String key, String def) {

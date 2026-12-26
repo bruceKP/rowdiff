@@ -121,9 +121,9 @@ public final class CliMain {
         Dialect sourceDialect = Dialects.of(command.sourceUrl);
         Dialect targetDialect = Dialects.of(command.targetUrl);
         ConnectionFactory sourceFactory = decorator.apply(new DriverManagerConnectionFactory(
-                command.sourceUrl, command.sourceUser, command.sourcePass, sourceDialect.driverClass()));
+                command.sourceUrl, command.sourceUser, command.sourcePass, sourceDialect));
         ConnectionFactory targetFactory = decorator.apply(new DriverManagerConnectionFactory(
-                command.targetUrl, command.targetUser, command.targetPass, targetDialect.driverClass()));
+                command.targetUrl, command.targetUser, command.targetPass, targetDialect));
         ProgressSink sink = new ConsoleProgressSink(tableNames);
         NormalizeOptions normalize = new NormalizeOptions(NormalizeOptions.DEFAULT.precision(),
                 ignoredColumns(command.ignoreColumns), command.includeLob);

@@ -7,6 +7,12 @@ public final class DmDialect extends MysqlDialect {
 
     @Override public String driverClass() { return "dm.jdbc.driver.DmDriver"; }
 
+    @Override public String missingDriverHint() {
+        return "达梦的 JDBC 驱动不在 rowdiff.jar 里，由使用者提供：把 DmJdbcDriver18.jar 和 rowdiff.jar 一起放进 -cp，"
+                + "例如 java -cp \"rowdiff.jar;DmJdbcDriver18.jar\" io.github.brucekp.rowdiff.CliMain <其余参数>；"
+                + "驱动的获取方式见 README 的「达梦驱动」一节。";
+    }
+
     @Override public String quote(String identifier) {
         return "\"" + identifier.replace("\"", "\"\"") + "\"";
     }

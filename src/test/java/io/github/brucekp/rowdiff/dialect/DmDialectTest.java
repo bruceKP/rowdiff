@@ -59,4 +59,15 @@ class DmDialectTest {
     void dmDialectPickedByUrl() {
         assertTrue(Dialects.of("jdbc:dm://localhost:5236") instanceof DmDialect);
     }
+
+    /** 驱动类加载失败时给使用者的提示：达梦驱动不在 rowdiff.jar 里，提示要说明这一点并给出 -cp 的写法。 */
+    @Test
+    void missingDriverHintTellsHowToAddTheDamengDriver() {
+        String hint = dialect.missingDriverHint();
+
+        for (String part : List.of("不在 rowdiff.jar 里", "DmJdbcDriver18.jar", "rowdiff.jar", "-cp",
+                "io.github.brucekp.rowdiff.CliMain", "README")) {
+            assertTrue(hint.contains(part), "提示里应有「" + part + "」：" + hint);
+        }
+    }
 }
