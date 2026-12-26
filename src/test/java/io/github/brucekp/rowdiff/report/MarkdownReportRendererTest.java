@@ -11,8 +11,14 @@ import io.github.brucekp.rowdiff.model.TableReport;
 import io.github.brucekp.rowdiff.model.UncomparedColumns;
 import org.junit.jupiter.api.Test;
 
+import java.time.Instant;
+import java.time.OffsetDateTime;
+import java.time.ZoneId;
+import java.time.format.DateTimeFormatter;
 import java.util.Collections;
 import java.util.List;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -168,8 +174,39 @@ class MarkdownReportRendererTest {
         String md = new MarkdownReportRenderer()
                 .render(new ReportModel(RUN_INFO, List.of(missing, failed)));
 
-        assertTrue(md.contains("| gone | 表缺失 | — | — | — | 0 |\n"), md);
+        assertTrue(md.contains("| gone | 表缺失（源端不存在） | — | — | — | 0 |\n"), md);
         assertTrue(md.contains("| broken | 失败：连接超时 | — | — | — | 0 |\n"), md);
+    }
+
+    /** 表缺失写明是哪一端缺，与 HTML 报告一致；没有原因时只写「表缺失」。 */
+    @Test
+    void missingTableNamesTheSide() {
+        TableReport withoutReason = new TableReport("vanished", TableStatus.MISSING_TABLE,
+                -1, -1, -1, 0, null, List.of(), false, 0);
+
+        String md = new MarkdownReportRenderer()
+                .render(new ReportModel(RUN_INFO, List.of(withoutReason)));
+
+        assertTrue(md.contains("| vanished | 表缺失 | — | — | — | 0 |\n"), md);
+    }
+
+    /**
+     * 汇总表的表名与状态格同样来自数据和异常信息，也要转义：MySQL 驱动在连接中断时的消息自带空行，
+     * 不转义的话 GFM 表格会从这一行断开，后面的内容不再属于这张表；竖线会让列错位。
+     */
+    @Test
+    void summaryCellsEscapePipeAndLineBreak() {
+        TableReport failed = new TableReport("order|lines", TableStatus.FAILED, -1, -1, -1, 0,
+                "Communications link failure\n\nThe last packet | successfully received from the server.", List.of(),
+                false, 0);
+
+        String md = new MarkdownReportRenderer().render(new ReportModel(RUN_INFO, List.of(failed)));
+
+        assertTrue(md.contains("| order\\|lines | 失败：Communications link failure\\n\\nThe last packet \\| successfully"
+                + " received from the server. | — | — | — | 0 |\n"), md);
+        // 这张表在汇总表里只占一行，下一行是空行和总计
+        assertEquals(1, md.lines().filter(l -> l.startsWith("| order")).count(), md);
+        assertTrue(md.contains("from the server. | — | — | — | 0 |\n\n共 1 表，一致 0 表。\n"), md);
     }
 
     /**
@@ -210,18 +247,45 @@ class MarkdownReportRendererTest {
                 + "| orders | memo、old\\|col | REMARK | | note |\n"), md);
     }
 
+    /**
+     * 开始时间的写法与 HTML 报告相同：比对开始的时刻，按本地时间带时区偏移显示，精确到秒。
+     * 以前写的是「生成时间」加 UTC 时刻（那一行其实是比对开始的时刻），两种报告对不上。
+     */
+    @Test
+    void startTimeIsLocalTimeWithOffsetSameAsHtmlReport() throws Exception {
+        for (long startedAt : new long[]{1_760_000_000_000L, 1_760_000_000_123L}) {
+            ReportModel model = new ReportModel(new RunInfo(startedAt, 1234L, 5000,
+                    "jdbc:mysql://src:3306/demo", "jdbc:mysql://tgt:3306/demo", "/tmp/out/report.md"), List.of());
+
+            String md = new MarkdownReportRenderer().render(model);
+            String html = new HtmlReportRenderer().render(model);
+
+            String expected = OffsetDateTime.ofInstant(Instant.ofEpochMilli(startedAt), ZoneId.systemDefault())
+                    .format(DateTimeFormatter.ofPattern("uuuu-MM-dd'T'HH:mm:ssxxx"));
+            assertTrue(md.contains("- 开始时间：" + expected + "\n"), md);
+            assertFalse(md.contains("生成时间"), md);
+            // HTML 报告里的同一项（列表项的文字连在一起，按「开始时间：」后面到下一个空白之前的片段取）
+            Matcher htmlStart = Pattern.compile("开始时间：(\\S+)").matcher(
+                    HtmlReportParsing.runInfoText(HtmlReportParsing.parse(html)));
+            assertTrue(htmlStart.find(), html);
+            assertEquals(expected, htmlStart.group(1), html);
+        }
+    }
+
     /** 所有的列都参与了比对时没有「未比对的列」一节，整个文档就是这个样子。 */
     @Test
     void rendersExactlyThisDocumentWhenEveryColumnIsCompared() {
         TableReport consistent = new TableReport("orders", TableStatus.CONSISTENT,
                 5000, 5000, 0, 0, null, List.of(), false, 0);
+        String startedAt = OffsetDateTime.ofInstant(Instant.ofEpochMilli(RUN_INFO.startedAtMillis()), ZoneId.systemDefault())
+                .format(DateTimeFormatter.ofPattern("uuuu-MM-dd'T'HH:mm:ssxxx"));
 
         String md = new MarkdownReportRenderer().render(new ReportModel(RUN_INFO, List.of(consistent)));
 
         assertEquals("""
                 # rowdiff 校验报告
 
-                - 生成时间：2025-10-09T08:53:20Z
+                - 开始时间：%s
                 - 报告文件：/tmp/out/report.md
                 - 源库：jdbc:mysql://src:3306/demo / 目标库：jdbc:mysql://tgt:3306/demo
                 - 耗时：1234 ms / 分块大小：5000
@@ -231,6 +295,6 @@ class MarkdownReportRendererTest {
                 | orders | 一致 | 5000 | 5000 | 0 | 0 |
 
                 共 1 表，一致 1 表。
-                """, md);
+                """.formatted(startedAt), md);
     }
 }

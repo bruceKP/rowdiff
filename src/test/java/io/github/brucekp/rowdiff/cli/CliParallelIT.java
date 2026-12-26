@@ -208,7 +208,7 @@ class CliParallelIT {
     private static String reportBody(Path dir) throws Exception {
         return Files.readString(dir.resolve("report.md"))
                 .lines()
-                .filter(l -> !l.startsWith("- 生成时间") && !l.startsWith("- 耗时") && !l.startsWith("- 报告文件"))
+                .filter(l -> !l.startsWith("- 开始时间") && !l.startsWith("- 耗时") && !l.startsWith("- 报告文件"))
                 .reduce("", (a, l) -> a + l + "\n");
     }
 

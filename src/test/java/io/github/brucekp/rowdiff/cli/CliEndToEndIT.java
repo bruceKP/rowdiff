@@ -129,7 +129,7 @@ class CliEndToEndIT {
 
         assertEquals(1, exit[0]);
         String md = Files.readString(outDir.resolve("report.md"));
-        assertTrue(md.contains("| " + table + " | 表缺失 |"), md);
+        assertTrue(md.contains("| " + table + " | 表缺失（源端不存在） |"), md);
         assertTrue(stdout.contains(table + "：表缺失（源端不存在）"), stdout);
     }
 
@@ -144,7 +144,7 @@ class CliEndToEndIT {
 
         assertEquals(1, exit[0]);
         String md = Files.readString(outDir.resolve("report.md"));
-        assertTrue(md.contains("| " + table + " | 表缺失 |"), md);
+        assertTrue(md.contains("| " + table + " | 表缺失（目标端不存在） |"), md);
         assertTrue(stdout.contains(table + "：表缺失（目标端不存在）"), stdout);
     }
 
@@ -157,6 +157,9 @@ class CliEndToEndIT {
         String stdout = captureStdout(() -> exit[0] = CliMain.execute(args(table)));
 
         assertEquals(1, exit[0]);
+        String md = Files.readString(outDir.resolve("report.md"));
+        // 报告里同样写明两端都缺（与 HTML 报告一致）
+        assertTrue(md.contains("| " + table + " | 表缺失（源端与目标端都不存在） |"), md);
         assertTrue(stdout.contains(table + "：表缺失（源端与目标端都不存在）"), stdout);
     }
 
@@ -171,9 +174,9 @@ class CliEndToEndIT {
 
         String md = Files.readString(outDir.resolve("report.md"));
         assertEquals(1, exit, md);
-        assertTrue(md.contains("| no_such_table | 表缺失 |"), md);
+        assertTrue(md.contains("| no_such_table | 表缺失（源端与目标端都不存在） |"), md);
         assertTrue(md.contains("| " + present + " | 一致 | 5000 | 5000 | 0 | 0 |"), md);
-        assertTrue(md.indexOf("| no_such_table | 表缺失 |") < md.indexOf("| " + present + " | 一致 |"),
+        assertTrue(md.indexOf("| no_such_table | 表缺失（") < md.indexOf("| " + present + " | 一致 |"),
                 "结果应按请求顺序排列：" + md);
     }
 
@@ -507,7 +510,7 @@ class CliEndToEndIT {
         // 表缺失、表失败、表一致各一张：有表缺失，退出码 1
         String md = Files.readString(outDir.resolve("report.md"));
         assertEquals(1, exit[0], md);
-        assertTrue(md.contains("| no_such_table | 表缺失 |"), md);
+        assertTrue(md.contains("| no_such_table | 表缺失（源端与目标端都不存在） |"), md);
         assertTrue(md.contains("| " + noPk + " | 失败：源端表 no_pk 无主键"), md);
         assertTrue(md.contains("| " + present + " | 一致 | 0 | 0 | 0 | 0 |"), md);
         // 其余的表比对完，汇总照常打印
@@ -628,7 +631,7 @@ class CliEndToEndIT {
     /** 报告里与运行时刻、耗时无关的内容：两次运行除这两项外应逐行相同。 */
     private static String reportBody(String md) {
         return md.lines()
-                .filter(l -> !l.startsWith("- 生成时间") && !l.startsWith("- 耗时"))
+                .filter(l -> !l.startsWith("- 开始时间") && !l.startsWith("- 耗时"))
                 .reduce("", (all, line) -> all + line + "\n");
     }
 

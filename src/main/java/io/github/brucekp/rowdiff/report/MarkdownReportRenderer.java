@@ -10,13 +10,21 @@ import io.github.brucekp.rowdiff.model.TableReport;
 import io.github.brucekp.rowdiff.model.UncomparedColumns;
 
 import java.time.Instant;
+import java.time.ZoneId;
+import java.time.format.DateTimeFormatter;
 import java.util.List;
 
 /**
- * Markdown 报告：表级汇总 + 差异明细，CI 可贴、可进 git（spec §7）。状态文案用中文，便于交付直接阅读。
+ * Markdown 报告：表级汇总 + 未比对的列 + 差异明细，CI 可贴、可进 git（spec §7）。状态文案用中文，便于交付直接阅读。
  * 连接地址与错误信息里的密码由 {@link PasswordMasker} 遮掉（与 HTML 报告共用）。
  */
 public final class MarkdownReportRenderer {
+
+    /**
+     * 开始时间的写法，与 HTML 报告相同：比对开始的时刻按 JVM 默认时区显示，带时区偏移，精确到秒。
+     * 小写的 xxx 在零偏移时也写成 +00:00（HTML 报告里 FreeMarker 的 iso_local 就是这样写的），不写成 Z。
+     */
+    private static final DateTimeFormatter START_TIME = DateTimeFormatter.ofPattern("uuuu-MM-dd'T'HH:mm:ssxxx");
 
     public String render(ReportModel report) {
         // 连接地址与错误信息里可能带着密码，写出前遮掉（与 HTML 报告共用同一处）
@@ -24,7 +32,9 @@ public final class MarkdownReportRenderer {
         RunInfo info = masked.runInfo();
         StringBuilder out = new StringBuilder();
         out.append("# rowdiff 校验报告\n\n");
-        out.append("- 生成时间：").append(Instant.ofEpochMilli(info.startedAtMillis())).append('\n');
+        out.append("- 开始时间：")
+                .append(START_TIME.format(Instant.ofEpochMilli(info.startedAtMillis()).atZone(ZoneId.systemDefault())))
+                .append('\n');
         out.append("- 报告文件：").append(info.reportPath()).append('\n');
         out.append("- 源库：").append(info.sourceUrl())
                 .append(" / 目标库：").append(info.targetUrl()).append('\n');
@@ -35,7 +45,8 @@ public final class MarkdownReportRenderer {
         out.append("| 表 | 状态 | 源行数 | 目标行数 | 不一致块 | 差异行数 |\n");
         out.append("|---|---|---|---|---|---|\n");
         for (TableReport t : masked.tables()) {
-            out.append("| ").append(t.table()).append(" | ").append(statusText(t)).append(" | ")
+            // 表名与状态文字（失败原因来自异常信息）也来自数据：同样过单元格转义，一条失败原因里带的换行不会把表格从这一行断开
+            out.append("| ").append(cell(t.table())).append(" | ").append(cell(statusText(t))).append(" | ")
                     .append(count(t.sourceRows())).append(" | ").append(count(t.targetRows())).append(" | ")
                     .append(count(t.mismatchedChunks())).append(" | ").append(t.detailsCount()).append(" |\n");
         }
@@ -126,7 +137,8 @@ public final class MarkdownReportRenderer {
         return switch (t.status()) {
             case CONSISTENT -> "一致";
             case MISMATCH -> "不一致";
-            case MISSING_TABLE -> "表缺失";
+            // 写明是哪一端缺，与 HTML 报告一致；原因不会为空，真为空时只写状态
+            case MISSING_TABLE -> t.error() == null ? "表缺失" : "表缺失（" + t.error() + "）";
             case FAILED -> "失败：" + (t.error() == null ? "未知错误" : t.error());
         };
     }
