@@ -127,6 +127,8 @@
               <groups>dm</groups>
               <!-- 覆盖默认构建的 excludedGroups=dm，否则 dm 组会被自己排除掉 -->
               <excludedGroups combine.self="override"/>
+              <!-- -Dtest 没有选中任何测试时让构建失败：否则会以「0 个测试通过」结束，看起来像是跑过了 -->
+              <failIfNoTests>true</failIfNoTests>
             </configuration>
           </plugin>
         </plugins>

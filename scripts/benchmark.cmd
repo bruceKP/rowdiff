@@ -23,7 +23,7 @@ set "JAR=%~dp0..\target\rowdiff.jar"
 rem the Dameng JDBC driver is not inside the fat jar: put it on the classpath next to it
 set "DM_DRIVER=%USERPROFILE%\.m2\repository\com\dameng\DmJdbcDriver18\8.1.3.140\DmJdbcDriver18-8.1.3.140.jar"
 rem source (MySQL)
-set "SOURCE_URL=jdbc:mysql://localhost:3307/demo?useSSL=false&serverTimezone=Asia/Shanghai"
+set "SOURCE_URL=jdbc:mysql://localhost:3307/demo?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=Asia/Shanghai"
 set "SOURCE_USER=root"
 set "SOURCE_PASS=rowdiff"
 rem target (Dameng)

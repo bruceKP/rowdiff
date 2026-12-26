@@ -74,7 +74,10 @@ public final class CliMain {
         }
     }
 
-    /** 解析参数并运行。解析和运行中抛出的 Exception 与 Error 原样往上抛，由 execute 换成退出码 2 和一行说明。 */
+    /**
+     * 解析参数并运行。参数错误由 Picocli 的处理器转成退出码 2，运行中的 Exception 由 {@link #run} 转成退出码 2 和一行说明；
+     * Error 原样往上抛，由 execute 转成退出码 2 和一行说明。
+     */
     private static int parseAndRun(UnaryOperator<ConnectionFactory> decorator, String... args) {
         RowdiffCommand command = new RowdiffCommand();
         CommandLine commandLine = new CommandLine(command);
