@@ -383,6 +383,52 @@ class CliEndToEndIT {
         assertTrue(md.contains("| MISMATCH | 2 | note | text-2 | changed |\n"), md);
     }
 
+    // ---- 未比对的列 ----
+
+    /**
+     * 没有参与比对的列在两种报告里各占一行，分四类：只在一端存在的列、默认跳过的大对象列、被 --ignore-columns 排除的列。
+     * 迁移后目标端少了一列正是校验要发现的缺陷；这种列不比对，但以前在报告里也不提，表照样显示「一致」。
+     * 状态与退出码不变：这里两端比对过的数据相同，仍是「一致」（被忽略的 c2 两端不同也不影响）。
+     */
+    @Test
+    void uncomparedColumnsAreListedInBothReports() throws Exception {
+        String table = "uncompared_cols";
+        createTable(SOURCE, table, "id BIGINT PRIMARY KEY, v VARCHAR(20), src_only VARCHAR(20), note TEXT,"
+                + " c1 VARCHAR(20), c2 VARCHAR(20)");
+        createTable(TARGET, table, "id BIGINT PRIMARY KEY, v VARCHAR(20), tgt_only VARCHAR(20), note TEXT,"
+                + " c1 VARCHAR(20), c2 VARCHAR(20)");
+        exec(SOURCE, "INSERT INTO " + table + " (id, v, src_only, note, c1, c2) VALUES (1, 'a', 's', 'n', 'x', 'y')");
+        exec(TARGET, "INSERT INTO " + table + " (id, v, tgt_only, note, c1, c2) VALUES (1, 'a', 't', 'n', 'x', 'different')");
+
+        int exit = CliMain.execute(withOptions(new String[]{"--ignore-columns", "c2"}, table));
+
+        String md = Files.readString(outDir.resolve("report.md"));
+        assertEquals(0, exit, md);
+        assertTrue(md.contains("| " + table + " | 一致 | 1 | 1 | 0 | 0 |"), md);
+        assertTrue(md.contains("| " + table + " | src_only | tgt_only | note | c2 |\n"), md);
+        String html = Files.readString(outDir.resolve("report.html"));
+        assertEquals(List.of(table, "src_only", "tgt_only", "note", "c2"),
+                HtmlReportParsing.rowCells(HtmlReportParsing.parse(html), "uncompared", table), html);
+    }
+
+    /** 所有的列都参与了比对时（带 --include-lob 时大对象列也算），两种报告里都没有「未比对的列」这一节。 */
+    @Test
+    void noUncomparedColumnsSectionWhenEveryColumnIsCompared() throws Exception {
+        String table = "all_columns";
+        createTable(table, "id BIGINT PRIMARY KEY, v VARCHAR(20), note TEXT");
+        exec(SOURCE, "INSERT INTO " + table + " VALUES (1, 'a', 'n')");
+        exec(TARGET, "INSERT INTO " + table + " VALUES (1, 'a', 'n')");
+
+        int exit = CliMain.execute(withOptions(new String[]{"--include-lob"}, table));
+
+        String md = Files.readString(outDir.resolve("report.md"));
+        assertEquals(0, exit, md);
+        assertFalse(md.contains("未比对的列"), md);
+        String html = Files.readString(outDir.resolve("report.html"));
+        assertFalse(html.contains("未比对的列"), html);
+        assertFalse(html.contains("uncompared"), html);
+    }
+
     // ---- CHAR 列 ----
 
     /**

@@ -39,7 +39,7 @@ public final class PasswordMasker {
         List<TableReport> tables = report.tables().stream()
                 .map(t -> new TableReport(t.table(), t.status(), t.sourceRows(), t.targetRows(),
                         t.mismatchedChunks(), t.detailsCount(), mask(t.error()), t.details(), t.detailsTruncated(),
-                        t.elapsedMillis()))
+                        t.elapsedMillis(), t.uncompared()))
                 .toList();
         return new ReportModel(maskedInfo, tables);
     }

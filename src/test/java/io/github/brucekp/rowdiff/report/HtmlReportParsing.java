@@ -113,6 +113,36 @@ public final class HtmlReportParsing {
         throw new AssertionError("报告的表级汇总里找不到表 " + table + " 的行");
     }
 
+    /** id 为 tableId 的表里各行各单元格的文字（HTML 实体已还原），按出现顺序；报告里没有这个表时是空列表。 */
+    public static List<List<String>> rows(Document report, String tableId) {
+        List<List<String>> rows = new ArrayList<>();
+        for (Element table : elements(report.getElementsByTagName("table"))) {
+            if (!table.getAttribute("id").equals(tableId)) {
+                continue;
+            }
+            for (Element row : elements(table.getElementsByTagName("tr"))) {
+                List<String> cells = new ArrayList<>();
+                for (Element cell : elements(row.getElementsByTagName("td"))) {
+                    cells.add(cell.getTextContent().trim());
+                }
+                if (!cells.isEmpty()) {
+                    rows.add(cells);
+                }
+            }
+        }
+        return rows;
+    }
+
+    /** id 为 tableId 的表里第一格为 firstCell 的那一行各单元格的文字；找不到时断言失败。 */
+    public static List<String> rowCells(Document report, String tableId, String firstCell) {
+        for (List<String> cells : rows(report, tableId)) {
+            if (cells.get(0).equals(firstCell)) {
+                return cells;
+            }
+        }
+        throw new AssertionError("报告里 id 为 " + tableId + " 的表中找不到第一格为 " + firstCell + " 的行");
+    }
+
     private static Element byId(Document report, String id) {
         for (Element element : elements(report.getElementsByTagName("*"))) {
             if (element.getAttribute("id").equals(id)) {

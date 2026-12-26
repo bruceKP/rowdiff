@@ -8,6 +8,7 @@ import io.github.brucekp.rowdiff.model.ReportModel;
 import io.github.brucekp.rowdiff.model.RowDiff;
 import io.github.brucekp.rowdiff.model.RunInfo;
 import io.github.brucekp.rowdiff.model.TableReport;
+import io.github.brucekp.rowdiff.model.UncomparedColumns;
 import org.junit.jupiter.api.Test;
 
 import java.util.Collections;
@@ -60,14 +61,15 @@ class MarkdownReportRendererTest {
         assertTrue(md.contains("共 1 表，一致 0 表。"), md);
     }
 
-    /** 报告模型由引擎结果投影而来：差异行数取截断前全量，单表耗时原样带过去。 */
+    /** 报告模型由引擎结果投影而来：差异行数取截断前全量，单表耗时与未比对的列原样带过去。 */
     @Test
     void builderUsesTotalDiffRowsForDetailsCount() {
         RowDiff detail = new RowDiff(DiffType.MISMATCH, "id=7", List.of());
         TableResult result = new TableResult("orders", TableStatus.MISMATCH,
                 10, 10, 1, List.of(detail), true, null, 5, 42);
+        UncomparedColumns uncompared = new UncomparedColumns(List.of("memo"), List.of(), List.of(), List.of());
 
-        ReportModel model = new ReportModelBuilder().build(RUN_INFO, List.of(result));
+        ReportModel model = new ReportModelBuilder().build(RUN_INFO, List.of(result), List.of(uncompared));
 
         assertEquals(1, model.tables().size());
         TableReport table = model.tables().get(0);
@@ -78,6 +80,8 @@ class MarkdownReportRendererTest {
         assertEquals(List.of(detail), table.details());
         // 单表耗时（HTML 报告的表级列表要显示它）
         assertEquals(5, table.elapsedMillis());
+        // 没有参与比对的列按位置带到对应的表上
+        assertEquals(uncompared, table.uncompared());
     }
 
     @Test
@@ -189,5 +193,44 @@ class MarkdownReportRendererTest {
         assertTrue(md.contains("- 源库：jdbc:mysql://root:****@src:3306/demo?useSSL=false&password=****"
                 + " / 目标库：jdbc:dm://tgt:5236?user=SYSDBA&Password=****&schema=DEMO\n"), md);
         assertTrue(md.contains("| broken | 失败：连接失败：jdbc:mysql://app:****@replica:3307/orders?password=**** |"), md);
+    }
+
+    /** 没有参与比对的列：只给有这种列的表各输出一行（四类各一列），放在表级汇总之后、差异明细之前；列名过单元格转义。 */
+    @Test
+    void rendersUncomparedColumnsAfterTheSummary() {
+        TableReport partial = new TableReport("orders", TableStatus.CONSISTENT, 5, 5, 0, 0, null, List.of(), false, 3,
+                new UncomparedColumns(List.of("memo", "old|col"), List.of("REMARK"), List.of(), List.of("note")));
+        TableReport complete = new TableReport("users", TableStatus.CONSISTENT, 1, 1, 0, 0, null, List.of(), false, 4);
+
+        String md = new MarkdownReportRenderer().render(new ReportModel(RUN_INFO, List.of(partial, complete)));
+
+        assertTrue(md.contains("共 2 表，一致 2 表。\n\n## 未比对的列\n\n"), md);
+        assertTrue(md.contains("| 表 | 仅源端有的列 | 仅目标端有的列 | 默认跳过的大对象列 | 被 --ignore-columns 排除的列 |\n"
+                + "|---|---|---|---|---|\n"
+                + "| orders | memo、old\\|col | REMARK | | note |\n"), md);
+    }
+
+    /** 所有的列都参与了比对时没有「未比对的列」一节，整个文档就是这个样子。 */
+    @Test
+    void rendersExactlyThisDocumentWhenEveryColumnIsCompared() {
+        TableReport consistent = new TableReport("orders", TableStatus.CONSISTENT,
+                5000, 5000, 0, 0, null, List.of(), false, 0);
+
+        String md = new MarkdownReportRenderer().render(new ReportModel(RUN_INFO, List.of(consistent)));
+
+        assertEquals("""
+                # rowdiff 校验报告
+
+                - 生成时间：2025-10-09T08:53:20Z
+                - 报告文件：/tmp/out/report.md
+                - 源库：jdbc:mysql://src:3306/demo / 目标库：jdbc:mysql://tgt:3306/demo
+                - 耗时：1234 ms / 分块大小：5000
+
+                | 表 | 状态 | 源行数 | 目标行数 | 不一致块 | 差异行数 |
+                |---|---|---|---|---|---|
+                | orders | 一致 | 5000 | 5000 | 0 | 0 |
+
+                共 1 表，一致 1 表。
+                """, md);
     }
 }

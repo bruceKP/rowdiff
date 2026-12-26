@@ -8,6 +8,7 @@ import io.github.brucekp.rowdiff.model.ReportModel;
 import io.github.brucekp.rowdiff.model.RowDiff;
 import io.github.brucekp.rowdiff.model.RunInfo;
 import io.github.brucekp.rowdiff.model.TableReport;
+import io.github.brucekp.rowdiff.model.UncomparedColumns;
 import org.junit.jupiter.api.Test;
 import org.w3c.dom.Document;
 
@@ -322,6 +323,41 @@ class HtmlReportRendererTest {
         String json = HtmlReportParsing.embeddedJson(report);
         assertTrue(json.contains("连接失败：" + masked), json);
         assertTrue(json.contains("目标端 " + masked), json);
+    }
+
+    /**
+     * 没有参与比对的列：有这种列的表各占一行（四类各一列），放在表级汇总之后；列名来自数据，按文字显示。
+     * 嵌入的数据块里带着同样的内容，页面的表与数据块不会对不上。
+     */
+    @Test
+    void listsUncomparedColumnsPerTable() throws Exception {
+        ReportModel model = new ReportModel(RUN_INFO, List.of(
+                new TableReport("orders", TableStatus.CONSISTENT, 5, 5, 0, 0, null, List.of(), false, 3,
+                        new UncomparedColumns(List.of("<b>memo</b>"), List.of("REMARK"), List.of(), List.of("note"))),
+                new TableReport("users", TableStatus.CONSISTENT, 1, 1, 0, 0, null, List.of(), false, 4)));
+
+        String html = render(model);
+        Document report = HtmlReportParsing.parse(html);
+
+        assertTrue(html.contains("<h2>未比对的列</h2>"), html);
+        assertEquals(List.of("orders", "<b>memo</b>", "REMARK", "", "note"),
+                HtmlReportParsing.rowCells(report, "uncompared", "orders"), html);
+        // 所有的列都比对过的表不在这一节里
+        assertEquals(1, HtmlReportParsing.rows(report, "uncompared").size(), html);
+        String json = HtmlReportParsing.embeddedJson(report);
+        assertTrue(json.contains("\"uncompared\":{\"onlySource\":[\"\\u003cb\\u003ememo\\u003c/b\\u003e\"],"
+                + "\"onlyTarget\":[\"REMARK\"],\"lobSkipped\":[],\"ignored\":[\"note\"]}"), json);
+    }
+
+    /** 所有的列都参与了比对时没有「未比对的列」一节：页面里没有这一节，数据块里也没有这一项。 */
+    @Test
+    void noUncomparedSectionWhenEveryColumnIsCompared() throws Exception {
+        String html = render(sample());
+        Document report = HtmlReportParsing.parse(html);
+
+        assertFalse(html.contains("未比对的列"), html);
+        assertFalse(HtmlReportParsing.elementNames(report).contains("h2"), html);
+        assertFalse(HtmlReportParsing.embeddedJson(report).contains("uncompared"), html);
     }
 
     private static int countOf(String text, String part) {

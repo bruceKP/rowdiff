@@ -5,14 +5,18 @@ import io.github.brucekp.rowdiff.dialect.Dialect;
 import io.github.brucekp.rowdiff.dialect.MysqlDialect;
 import io.github.brucekp.rowdiff.engine.Support.TablePair;
 import io.github.brucekp.rowdiff.model.ColumnSpec;
+import io.github.brucekp.rowdiff.model.NormalizeOptions;
 import io.github.brucekp.rowdiff.model.TableSpec;
+import io.github.brucekp.rowdiff.model.UncomparedColumns;
 import org.junit.jupiter.api.Test;
 
 import java.sql.Types;
 import java.util.List;
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * 两端规格对齐（纯函数）：比对的列是两端都有的列（按名称匹配，不区分大小写），顺序以源端为准；
@@ -124,5 +128,39 @@ class TablePairTest {
                         new TableSpec("orders", ID, List.of(ID, CUSTOMER), 0), target));
 
         assertEquals("表 orders 两端主键列不同：源端 id，目标端 ORDER_NO", e.getMessage());
+    }
+
+    /**
+     * 没有参与比对的列是比对过的列的补集，分四类：只在一端存在的列（各用所在端的写法）、
+     * 两端都有但被 --ignore-columns 排除的列、没有被排除而默认跳过的大对象列。主键必然在两端都有，不出现在任何一类里。
+     */
+    @Test
+    void uncomparedColumnsAreTheComplementOfTheComparedColumns() {
+        ColumnSpec note = new ColumnSpec("note", Types.CLOB, "CLOB", 5);
+        ColumnSpec upperNote = new ColumnSpec("NOTE", Types.CLOB, "CLOB", 5);
+        TableSpec source = new TableSpec("orders", ID, List.of(ID, CUSTOMER, AMOUNT, MEMO, note), 0);
+        TableSpec target = new TableSpec("ORDERS", UPPER_ID,
+                List.of(UPPER_ID, UPPER_REMARK, UPPER_AMOUNT, UPPER_CUSTOMER, upperNote), 0);
+
+        UncomparedColumns columns = UncomparedColumns.of(source, target, new NormalizeOptions(3, Set.of("AMOUNT"), false));
+
+        assertEquals(List.of("memo"), columns.onlySource());
+        assertEquals(List.of("REMARK"), columns.onlyTarget());
+        assertEquals(List.of("note"), columns.lobSkipped());
+        assertEquals(List.of("amount"), columns.ignored());
+        // 顺序跟源端的列顺序；打开大对象开关后其余的大对象列参与比对
+        ColumnSpec legacy = new ColumnSpec("legacy", Types.VARCHAR, "VARCHAR", 4);
+        UncomparedColumns inSourceOrder = UncomparedColumns.of(
+                new TableSpec("orders", ID, List.of(MEMO, ID, CUSTOMER, legacy), 1), target,
+                new NormalizeOptions(3, Set.of(), true));
+        assertEquals(List.of("memo", "legacy"), inSourceOrder.onlySource());
+        assertEquals(List.of(), inSourceOrder.lobSkipped());
+        // 被忽略的列同时是大对象列时只算作忽略（使用者明确指定的优先），不重复列出
+        UncomparedColumns both = UncomparedColumns.of(source, target, new NormalizeOptions(3, Set.of("NOTE"), true));
+        assertEquals(List.of(), both.lobSkipped());
+        assertEquals(List.of("note"), both.ignored());
+        // 所有的列都参与比对时四类都为空
+        assertTrue(UncomparedColumns.of(new TableSpec("orders", ID, List.of(ID, CUSTOMER), 0),
+                new TableSpec("ORDERS", UPPER_ID, List.of(UPPER_ID, UPPER_CUSTOMER), 0), NormalizeOptions.DEFAULT).isEmpty());
     }
 }

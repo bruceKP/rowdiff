@@ -62,6 +62,26 @@
 </#list>
 </tbody>
 </table>
+<#if (report.tables?filter(t -> (t.uncompared!{})?has_content))?has_content>
+<h2>未比对的列</h2>
+<p>上面的状态只针对参与比对的列。下面这些列没有参与比对：</p>
+<table id="uncompared">
+<thead><tr><th>表</th><th>仅源端有的列</th><th>仅目标端有的列</th><th>默认跳过的大对象列</th><th>被 --ignore-columns 排除的列</th></tr></thead>
+<tbody>
+<#list report.tables as table>
+<#if (table.uncompared!{})?has_content>
+<tr>
+  <td>${table.table}</td>
+  <td>${(table.uncompared.onlySource![])?join("、")}</td>
+  <td>${(table.uncompared.onlyTarget![])?join("、")}</td>
+  <td>${(table.uncompared.lobSkipped![])?join("、")}</td>
+  <td>${(table.uncompared.ignored![])?join("、")}</td>
+</tr>
+</#if>
+</#list>
+</tbody>
+</table>
+</#if>
 <noscript><p class="hint">差异明细需要启用 JavaScript 才能展开；完整明细见同目录下的 Markdown 报告。</p></noscript>
 <script type="application/json" id="reportData">${reportJson?no_esc}</script>
 <script>

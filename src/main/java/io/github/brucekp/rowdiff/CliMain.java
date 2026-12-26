@@ -18,6 +18,7 @@ import io.github.brucekp.rowdiff.model.NormalizeOptions;
 import io.github.brucekp.rowdiff.model.ReportModel;
 import io.github.brucekp.rowdiff.model.RunInfo;
 import io.github.brucekp.rowdiff.model.TableSpec;
+import io.github.brucekp.rowdiff.model.UncomparedColumns;
 import io.github.brucekp.rowdiff.report.HtmlReportRenderer;
 import io.github.brucekp.rowdiff.report.MarkdownReportRenderer;
 import io.github.brucekp.rowdiff.report.ReportModelBuilder;
@@ -131,6 +132,9 @@ public final class CliMain {
         List<TableResult> results = new ArrayList<>(Collections.nCopies(tableNames.size(), null));
         List<TablePair> comparable = new ArrayList<>();
         List<Integer> positions = new ArrayList<>();
+        // 每张表没有参与比对的列（只在一端有的列、默认跳过的大对象列、被忽略的列），报告里要列出来；与 results 按位置对应
+        List<UncomparedColumns> uncompared = new ArrayList<>(
+                Collections.nCopies(tableNames.size(), UncomparedColumns.NONE));
         // 元数据阶段：两端各开一个连接串行加载，各自取自己库里的表名和列名。
         // 加载时遇到的问题只影响所在的那张表，其余的表照常比对。
         // 加载全部成功之后关闭连接出错：忽略，结果与退出码和正常情况相同（与每张表比对用的连接同样处理）
@@ -170,6 +174,9 @@ public final class CliMain {
                     comparable.add(TablePair.align(table, sourceSide.spec().orElseThrow(),
                             targetSide.spec().orElseThrow()));
                     positions.add(i);
+                    // 比对只覆盖两端都有的列，且跳过默认跳过的大对象列与被忽略的列：其余的列记下来，报告里列出来
+                    uncompared.set(i, UncomparedColumns.of(sourceSide.spec().orElseThrow(),
+                            targetSide.spec().orElseThrow(), normalize));
                 } catch (IllegalStateException e) {
                     // 两端的主键列不同：这张表比对不了，原因里写明两端的主键列名
                     results.set(i, withoutComparing(table, TableStatus.FAILED, e.getMessage(), sink));
@@ -191,7 +198,7 @@ public final class CliMain {
 
         RunInfo runInfo = new RunInfo(startedAt, System.currentTimeMillis() - startedAt,
                 command.chunkSize, command.sourceUrl, command.targetUrl, reportPath.toString());
-        ReportModel model = new ReportModelBuilder().build(runInfo, results);
+        ReportModel model = new ReportModelBuilder().build(runInfo, results, uncompared);
         Files.writeString(reportPath, new MarkdownReportRenderer().render(model), StandardCharsets.UTF_8);
         // 自包含的 HTML 报告与 Markdown 报告写在同一目录，同一次运行一起生成
         Path htmlReportPath = outDir.resolve("report.html");

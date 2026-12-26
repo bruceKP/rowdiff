@@ -7,8 +7,10 @@ import io.github.brucekp.rowdiff.model.ReportModel;
 import io.github.brucekp.rowdiff.model.RowDiff;
 import io.github.brucekp.rowdiff.model.RunInfo;
 import io.github.brucekp.rowdiff.model.TableReport;
+import io.github.brucekp.rowdiff.model.UncomparedColumns;
 
 import java.time.Instant;
+import java.util.List;
 
 /**
  * Markdown 报告：表级汇总 + 差异明细，CI 可贴、可进 git（spec §7）。状态文案用中文，便于交付直接阅读。
@@ -41,10 +43,39 @@ public final class MarkdownReportRenderer {
                 .filter(t -> t.status() == TableStatus.CONSISTENT).count();
         out.append("\n共 ").append(masked.tables().size()).append(" 表，一致 ")
                 .append(ok).append(" 表。\n");
+        renderUncompared(out, masked.tables());
         for (TableReport t : masked.tables()) {
             renderDetails(out, t);
         }
         return out.toString();
+    }
+
+    /**
+     * 没有参与比对的列：只给有这种列的表各输出一行，放在表级汇总之后、差异明细之前——表的状态只覆盖比对过的列，
+     * 「一致」覆盖了什么要紧接着「一致」来说明。没有任何未比对列时这一节一个字节都不输出。
+     */
+    private static void renderUncompared(StringBuilder out, List<TableReport> tables) {
+        if (tables.stream().allMatch(t -> t.uncompared().isEmpty())) {
+            return;
+        }
+        out.append("\n## 未比对的列\n\n");
+        out.append("上面的状态只针对参与比对的列。下面这些列没有参与比对：\n\n");
+        out.append("| 表 | 仅源端有的列 | 仅目标端有的列 | 默认跳过的大对象列 | 被 --ignore-columns 排除的列 |\n");
+        out.append("|---|---|---|---|---|\n");
+        for (TableReport t : tables) {
+            UncomparedColumns columns = t.uncompared();
+            if (columns.isEmpty()) {
+                continue;
+            }
+            out.append("| ").append(cell(t.table())).append(" |").append(group(columns.onlySource()))
+                    .append(" |").append(group(columns.onlyTarget())).append(" |").append(group(columns.lobSkipped()))
+                    .append(" |").append(group(columns.ignored())).append(" |\n");
+        }
+    }
+
+    /** 一组列名：有列时以一个空格起头（「 |」与列名之间），用「、」连接，每个名字过单元格转义；没有列时是空的（格子留空）。 */
+    private static String group(List<String> columns) {
+        return columns.isEmpty() ? "" : " " + String.join("、", columns.stream().map(MarkdownReportRenderer::cell).toList());
     }
 
     /** 行数与不一致块数：没有比对过的表用 -1 占位，显示成破折号（与 HTML 报告一致）。 */
