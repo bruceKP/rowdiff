@@ -36,7 +36,7 @@ class RowHasherTest {
 
     @Test
     void nullDistinguishedFromStringNull() {
-        // Arrays.asList rather than List.of: List.of forbids null elements（简报原文此处会在构造期抛 NPE）
+        // Arrays.asList rather than List.of: List.of forbids null elements
         String hNull = hasher.hash(cols(), Arrays.asList(null, 1), NormalizeOptions.DEFAULT);
         String hText = hasher.hash(cols(), Arrays.asList("null", 1), NormalizeOptions.DEFAULT);
         assertNotEquals(hNull, hText);
@@ -53,8 +53,8 @@ class RowHasherTest {
 
     @Test
     void valueCannotSwallowNextFramePrefix() {
-        // 碰撞例（修复前 value 未 hex 可吞后续帧 len: 前缀）：
-        // cols[(a)]+values["A2:nm1:"] 与 cols[(a,nm)]+values["A",""] 曾产生相同字节流
+        // 碰撞例（值不做 hex 编码时能吞掉后续帧的 len: 前缀）：
+        // cols[(a)]+values["A2:nm1:"] 与 cols[(a,nm)]+values["A",""] 会产生相同的字节流
         String h1 = hasher.hash(List.of(new ColumnSpec("a", Types.VARCHAR, "varchar", 0)),
                 List.of("A2:nm1:"), NormalizeOptions.DEFAULT);
         String h2 = hasher.hash(List.of(new ColumnSpec("a", Types.VARCHAR, "varchar", 0),

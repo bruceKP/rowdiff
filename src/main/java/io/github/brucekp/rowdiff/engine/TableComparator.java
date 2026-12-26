@@ -95,7 +95,7 @@ public final class TableComparator {
             // 源端已取完：主键比源端最大主键还大的目标端行不属于任何一块，分页取完，全部是仅目标端有
             if (drainTargetTail(target, targetDialect, spec, targetSpec, lastPk, normalize, lobSkipped, diffs,
                     connLimit) > 0) {
-                // 按裁定计入不一致块：否则会出现状态是不一致、不一致块却是 0 的报告
+                // 目标端多出来的这一页也计入不一致块：否则会出现状态是不一致、不一致块却是 0 的报告
                 chunks++;
                 mismatched++;
                 long chunksDone = chunks;
@@ -266,8 +266,8 @@ public final class TableComparator {
      * values 按 spec.columns() 顺序取值（驱动给的 LOB 对象取成内容），主键值取 rs.getObject(pkIndex+1)。
      * 首页无起点走 {@link Dialect#firstPageSql}（不能绑定 NULL：`pk &gt; NULL` 三值逻辑恒为 UNKNOWN），
      * 后续页绑定 lastPk 走 {@link Dialect#keysetPageSql}。
-     * 注：dispatch 裁定的 5 参签名带 static 与简报实现备注「用实例字段 chunkSize 拼 SQL」不可并存，
-     * 可见性与实例方法按裁定保留；lobSkipped 是 T10 为大对象列开关加的参数（见 {@link #readPage}）。
+     * 注：这是实例方法而不是静态方法，因为 SQL 里要拼本实例的分块大小（chunkSize）。
+     * lobSkipped 标出哪些列是不参与比对的大对象列，读值时留着驱动给的原始对象即可（见 {@link #readPage}）。
      */
     List<RowData> fetchPage(Connection c, Dialect d, TableSpec spec, Object lastPk, boolean[] lobSkipped,
                             Semaphore connLimit) throws SQLException {

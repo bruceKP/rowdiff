@@ -5,7 +5,8 @@ import io.github.brucekp.rowdiff.engine.Support.TableResult;
 import java.util.function.Consumer;
 
 /**
- * 进度回调：开始 / 行数已知 / 每完成一个块 / 本表结束（含结果）。T8 编排层接控制台渲染。
+ * 进度回调：开始 / 行数已知 / 每完成一个块 / 本表结束（含结果）。比对引擎只负责调用回调，控制台渲染由实现方
+ * （{@link ConsoleProgressSink}）负责。
  * 进度回调只用于展示：所有回调都经 {@link #emit} 发出，回调抛出的运行时异常不会改变比对结果，也不会中止整次运行。
  */
 public interface ProgressSink {

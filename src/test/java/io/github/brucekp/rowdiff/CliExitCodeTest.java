@@ -9,7 +9,7 @@ import java.util.List;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 /**
- * 退出码终版（纯函数，不连数据库）：有表失败、且没有任何表不一致或缺表 → 2；
+ * 退出码规则（纯函数，不连数据库）：有表失败、且没有任何表不一致或缺表 → 2；
  * 否则只要有表不是一致 → 1；全部一致 → 0。装配、连接、读写文件出错的 2 不经过这个函数。
  */
 class CliExitCodeTest {

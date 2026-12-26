@@ -136,7 +136,7 @@ class TableComparatorIT {
         TableResult result = compareKeys(spacedIds(30), join(spacedIds(30), List.of(999L)));
 
         assertDiffs(result, DiffType.ONLY_TARGET, "999");
-        // 源端取空后目标端还有剩余行，按裁定计入不一致块
+        // 源端取空后目标端还有剩余行，这一页也计入不一致块
         assertEquals(1, result.mismatchedChunks());
     }
 

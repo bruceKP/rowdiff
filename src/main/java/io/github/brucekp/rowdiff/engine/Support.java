@@ -12,7 +12,7 @@ import java.sql.DriverManager;
 import java.util.ArrayList;
 import java.util.List;
 
-/** 引擎层公共小类型（文件聚集，避免一记录一文件，ponytail）。 */
+/** 引擎层的公共小类型：集中放在一个文件里，不为每个小记录单开一个文件。 */
 public final class Support {
 
     private Support() {}
