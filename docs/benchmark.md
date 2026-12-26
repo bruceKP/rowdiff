@@ -82,7 +82,7 @@
 
 ## 5. 复现步骤
 
-以下命令在仓库根目录的 cmd 里执行。前提：JDK 21、Maven 3.9、Docker Desktop，本机有一个达梦实例（5236 端口，大小写不敏感，账号 SYSDBA），达梦 JDBC 驱动已经放进本地 Maven 仓库（`%USERPROFILE%\.m2\repository\com\dameng\DmJdbcDriver18\8.1.3.140\`）。
+以下命令在仓库根目录的 cmd 里执行。前提：JDK 21、Maven 3.9、Docker Desktop，本机有一个达梦实例（5236 端口，大小写不敏感，账号 SYSDBA），达梦 JDBC 驱动已经放进本地 Maven 仓库（`%USERPROFILE%\.m2\repository\com\dameng\DmJdbcDriver18\8.1.3.140\`）。复现脚本 `scripts\benchmark.cmd` 的 MySQL 源端地址里带有 `serverTimezone=Asia/Shanghai`（`connectionTimeZone` 的旧写法）：这组数字是在 JVM 默认时区为 UTC+8 的机器上测的；在 JVM 时区不是 UTC+8 的机器上复现时去掉这个参数，否则时间列会被全部报成不一致（与 README「已知局限」里「时间列的比较和时区有关」那条一致）。
 
 1. 启动 MySQL 容器并打包：
 
