@@ -140,6 +140,27 @@ class RowDifferTest {
                 List.of(new ColumnDiff("status", "ACTIVE", "INACTIVE")))), diffs);
     }
 
+    /**
+     * CHAR 主键：达梦取回的是定长补空格的串，MySQL 去掉了尾部空格。主键配对走的是规范化后的值，
+     * 所以两端的键认得出是同一行；不去尾部空格的话，所有行都会被报成单侧独有。展示值同样是去掉尾部空格之后的。
+     */
+    @Test
+    void charPrimaryKeyIsPairedOnTheNormalizedValue() {
+        ColumnSpec charId = new ColumnSpec("id", Types.CHAR, "CHAR", 1);
+        TableSpec spec = new TableSpec("t", charId, List.of(charId, STATUS), 0);
+
+        List<RowDiff> diffs = differ.diff(spec,
+                List.of(new RowData("ab", Arrays.asList("ab", "ACTIVE")),
+                        new RowData("c", Arrays.asList("c", "INACTIVE"))),
+                List.of(new RowData("ab        ", Arrays.asList("ab        ", "ACTIVE")),
+                        new RowData("c         ", Arrays.asList("c         ", "CHANGED"))),
+                NormalizeOptions.DEFAULT);
+
+        // 第一行配对且相同；第二行配对，只有 status 不同
+        assertEquals(List.of(new RowDiff(DiffType.MISMATCH, "c",
+                List.of(new ColumnDiff("status", "INACTIVE", "CHANGED")))), diffs);
+    }
+
     /** created_at 两端取同一时刻；amount 以字符串构造，保留标度（DECIMAL(12,2) 的驱动取值形态）。 */
     private static RowData row(long id, Object customer, String amount, Object status) {
         return new RowData(id, Arrays.asList(id, customer, new BigDecimal(amount), status, at(0)));

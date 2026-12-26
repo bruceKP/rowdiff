@@ -130,4 +130,33 @@ class ValueNormalizerTest {
         var ts = Timestamp.valueOf(LocalDateTime.of(2026, 1, 2, 3, 4, 5, 123_456_789));
         assertEquals("2026-01-02 03:04:05", normalizer.normalize(ts, col("a", Types.TIMESTAMP), opts));
     }
+
+    /**
+     * CHAR 列的值去掉尾部的空格：达梦把 CHAR(n) 取成定长补空格的串，MySQL 取出时去掉了尾部空格，
+     * 不去掉的话短于声明长度的值每行都会报不一致。只去空格，中间的空格与制表符等其他空白照留。
+     */
+    @Test
+    void charTrailingSpacesAreRemoved() {
+        assertEquals("ab", normalizer.normalize("ab        ", col("a", Types.CHAR), NormalizeOptions.DEFAULT));
+        assertEquals("ab", normalizer.normalize("ab", col("a", Types.CHAR), NormalizeOptions.DEFAULT));
+        assertEquals("a  b", normalizer.normalize("a  b      ", col("a", Types.CHAR), NormalizeOptions.DEFAULT));
+        assertEquals("ab\t", normalizer.normalize("ab\t       ", col("a", Types.CHAR), NormalizeOptions.DEFAULT));
+    }
+
+    /** VARCHAR 的尾部空格是有意义的，不去掉。 */
+    @Test
+    void varcharTrailingSpacesAreKept() {
+        assertEquals("ab ", normalizer.normalize("ab ", col("a", Types.VARCHAR), NormalizeOptions.DEFAULT));
+    }
+
+    /**
+     * BINARY(n) 不做特殊处理：实测 MySQL 与达梦取回的都是右侧补 0x00 的定长字节，两端本来就一致（跨库用例在达梦组）。
+     * 这里的断言锁定尾部的 0x00 原样参与比较。
+     */
+    @Test
+    void binaryValuesKeepTrailingZeroBytes() {
+        byte[] padded = {(byte) 0x41, (byte) 0x42, 0, 0, 0, 0, 0, 0};
+        assertEquals("4142000000000000",
+                normalizer.normalize(padded, col("a", Types.BINARY), NormalizeOptions.DEFAULT));
+    }
 }

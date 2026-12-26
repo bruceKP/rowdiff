@@ -383,6 +383,41 @@ class CliEndToEndIT {
         assertTrue(md.contains("| MISMATCH | 2 | note | text-2 | changed |\n"), md);
     }
 
+    // ---- CHAR 列 ----
+
+    /**
+     * CHAR 列比较时忽略尾部的空格。MySQL 取出 CHAR 值时去掉了尾部空格，达梦取成定长补空格的串（跨库用例在达梦组）；
+     * 这里让源端的会话启用 PAD_CHAR_TO_FULL_LENGTH，源端取出的值同样带补位的空格。
+     * 两端 CHAR 列的数据相同时这一列不该报差异；尾部空格之外的差别照常报；VARCHAR 的尾部空格有意义，照常报。
+     */
+    @Test
+    void charColumnsIgnoreTrailingSpaces() throws Exception {
+        String table = "char_rows";
+        createTable(table, "id BIGINT PRIMARY KEY, code CHAR(10), name VARCHAR(10)");
+        exec(SOURCE, "INSERT INTO " + table + " VALUES (1, 'ab', 'same'), (2, 'abc', 'same'), (3, 'ab', 'x ')");
+        exec(TARGET, "INSERT INTO " + table + " VALUES (1, 'ab', 'same'), (2, 'abx', 'same'), (3, 'ab', 'x')");
+        String paddedUrl = SOURCE.getJdbcUrl() + "?sessionVariables=sql_mode=%27PAD_CHAR_TO_FULL_LENGTH%27";
+        // 先确认源端取出的 CHAR 值确实带着补位的空格，否则这个用例证明不了去空格
+        try (Connection conn = DriverManager.getConnection(
+                paddedUrl, SOURCE.getUsername(), SOURCE.getPassword());
+             Statement st = conn.createStatement();
+             ResultSet rs = st.executeQuery("SELECT code FROM " + table + " WHERE id = 1")) {
+            rs.next();
+            assertEquals("ab        ", rs.getString(1), "源端会话应启用 PAD_CHAR_TO_FULL_LENGTH");
+        }
+        String[] args = args(table);
+        args[1] = paddedUrl;
+
+        int exit = CliMain.execute(args);
+
+        String md = Files.readString(outDir.resolve("report.md"));
+        assertEquals(1, exit, md);
+        assertTrue(md.contains("| " + table + " | 不一致 | 3 | 3 | 1 | 2 |"), md);
+        assertTrue(md.contains("| MISMATCH | 2 | code | abc | abx |\n"), md);
+        assertTrue(md.contains("| MISMATCH | 3 | name | x  | x |\n"), md);
+        assertEquals(2, countLines(md, "| MISMATCH | "), md);
+    }
+
     // ---- 表名去重 ----
 
     /** 表列表里有重复的表名时每张表只比对一次：报告里只有一行，控制台只出现一次 [1/1]。 */

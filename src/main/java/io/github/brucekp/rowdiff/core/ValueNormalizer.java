@@ -17,7 +17,7 @@ import java.util.HexFormat;
  * {@link LocalDateTime}；TIME→{@link java.sql.Time} 或 {@link LocalTime}；DATE→
  * {@link java.sql.Date} 或 {@link java.time.LocalDate}；BLOB→{@code byte[]}；
  * CLOB/NCLOB→{@code String}。BLOB 在 includeLob=true 时按字节 hex 编码；CLOB/NCLOB
- * 按 String 原样归一。
+ * 按 String 原样归一。CHAR→{@link String}，去掉尾部的空格（见 {@link #stripTrailingSpaces}）。
  */
 public final class ValueNormalizer {
 
@@ -32,6 +32,10 @@ public final class ValueNormalizer {
             return "lob:skipped";
         }
         return switch (col.sqlType()) {
+            // 定长 CHAR 取回的值在两端不一样：达梦是补位到声明长度的串，MySQL 去掉了尾部的空格。
+            // 不去掉的话短于声明长度的值每行都会报不一致，而尾部的空格在报告里看不见。
+            // 只去掉空格：中间的空格保留，制表符等其他空白不是补位，也保留；VARCHAR 的尾部空格有意义，不走这里
+            case Types.CHAR -> stripTrailingSpaces(value.toString());
             case Types.DECIMAL, Types.NUMERIC -> ((BigDecimal) value).stripTrailingZeros().toPlainString();
             case Types.TIMESTAMP, Types.TIMESTAMP_WITH_TIMEZONE -> {
                 LocalDateTime dt = value instanceof java.sql.Timestamp t
@@ -61,6 +65,15 @@ public final class ValueNormalizer {
 
     private static String truncate(LocalTime t, int precision) {
         return appendFraction(t.format(TIME_SECONDS), t.getNano(), precision);
+    }
+
+    /** 去掉 CHAR 值尾部的空格（定长补位的空格），没有尾部的空格时返回原串。 */
+    private static String stripTrailingSpaces(String value) {
+        int end = value.length();
+        while (end > 0 && value.charAt(end - 1) == ' ') {
+            end--;
+        }
+        return end == value.length() ? value : value.substring(0, end);
     }
 
     /** 按配置精度附加固定宽度小数（precision<=0 只到秒），保证跨库字符串逐字一致。 */

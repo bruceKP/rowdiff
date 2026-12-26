@@ -37,6 +37,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.stream.Stream;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
@@ -364,6 +365,149 @@ class DmCompareIT {
     }
 
     /**
+     * 场景 10：CHAR(10) 列。达梦取回的是定长补空格的串，MySQL 取出时去掉了尾部空格；比较时去掉尾部的空格，两端才对得上。
+     * 两端数据相同应判一致（正向、反向都是）；尾部空格之外的差别照常报：达梦侧改了一行后判不一致，明细定位到这一列。
+     * VARCHAR 的尾部空格有意义，不去掉，所以同一行里 VARCHAR 只差一个尾部空格也会报出来。
+     */
+    @ParameterizedTest(name = "[{index}] dm={0} caseSensitive={1}")
+    @MethodSource("dmInstances")
+    void charColumnsCompareIgnoringTrailingSpaces(String dmUrl, String caseSensitive) throws Exception {
+        assertCaseSensitiveMode(dmUrl, caseSensitive);
+        String table = "char_dm";
+        createMysqlTable(table, "id BIGINT PRIMARY KEY, code CHAR(10), name VARCHAR(10)");
+        execMysql("INSERT INTO " + table + " VALUES (1, 'ab', 'same'), (2, 'a  b', 'same '), (3, 'ab\t', NULL)");
+        createDmTable(dmUrl, table, "\"id\" BIGINT PRIMARY KEY, \"code\" CHAR(10), \"name\" VARCHAR(10)");
+        execDm(dmUrl, "INSERT INTO \"" + table + "\" VALUES (1, 'ab', 'same')");
+        execDm(dmUrl, "INSERT INTO \"" + table + "\" VALUES (2, 'a  b', 'same ')");
+        execDm(dmUrl, "INSERT INTO \"" + table + "\" VALUES (3, 'ab\t', NULL)");
+
+        // 先确认两端驱动取回的原值确实不同，否则这个用例证明不了去空格
+        try (Connection mysql = mysqlConnection(); Connection dm = dmConnection(dmUrl)) {
+            assertEquals("ab", firstRowValue(mysql, MYSQL.getJdbcUrl(), table, "code"), "MySQL 取回的 CHAR 值");
+            assertEquals("ab        ", firstRowValue(dm, dmUrl, table, "code"), "达梦取回的 CHAR 值");
+        }
+
+        String consistent = "| " + table + " | 一致 | 3 | 3 | 0 | 0 |";
+        assertEquals(0, execute(dmUrl, table), reportText());
+        assertTrue(reportText().contains(consistent), reportText());
+        assertEquals(0, executeReverse(dmUrl, table), reportText());
+        assertTrue(reportText().contains(consistent), reportText());
+
+        // 达梦侧第 2 行：CHAR 列中间的空格数不同（a  b → a b），VARCHAR 列去掉尾部空格
+        assertEquals(1, execDm(dmUrl, "UPDATE \"" + table + "\" SET \"code\" = 'a b', \"name\" = 'same' WHERE \"id\" = 2"),
+                "应恰好改动一行");
+
+        assertEquals(1, execute(dmUrl, table), reportText());
+        assertTrue(reportText().contains("| " + table + " | 不一致 | 3 | 3 | 1 | 1 |"), reportText());
+        assertTrue(reportText().contains("| MISMATCH | 2 | code | a  b | a b |\n"), reportText());
+        assertTrue(reportText().contains("| MISMATCH | 2 | name | same  | same |\n"), reportText());
+
+        // 反向：达梦是源端，明细里的源值与目标值对调
+        assertEquals(1, executeReverse(dmUrl, table), reportText());
+        assertTrue(reportText().contains("| MISMATCH | 2 | code | a b | a  b |\n"), reportText());
+        assertTrue(reportText().contains("| MISMATCH | 2 | name | same | same  |\n"), reportText());
+    }
+
+    /**
+     * 场景 10b（已知局限，见 README「已知局限」）：是否按 CHAR 处理看源端的列定义。源端是 VARCHAR、目标端是 CHAR 的列，
+     * 源端的值不去尾部空格，目标端取回的是补位的串，两端数据相同也会报不一致。这里锁定这个行为；
+     * 以后若改成两端任一为 CHAR 就去尾部空格，这个用例会失败，README 那条局限要同步改。
+     */
+    @ParameterizedTest(name = "[{index}] dm={0} caseSensitive={1}")
+    @MethodSource("dmInstances")
+    void varcharSourceColumnAgainstDamengCharColumnIsStillReportedAsDifferent(String dmUrl, String caseSensitive)
+            throws Exception {
+        assertCaseSensitiveMode(dmUrl, caseSensitive);
+        String table = "varchar_to_char";
+        createMysqlTable(table, "id BIGINT PRIMARY KEY, code VARCHAR(10)");
+        execMysql("INSERT INTO " + table + " VALUES (1, 'ab')");
+        createDmTable(dmUrl, table, "\"id\" BIGINT PRIMARY KEY, \"code\" CHAR(10)");
+        execDm(dmUrl, "INSERT INTO \"" + table + "\" VALUES (1, 'ab')");
+
+        assertEquals(1, execute(dmUrl, table), reportText());
+        assertTrue(reportText().contains("| MISMATCH | 1 | code | ab | ab         |\n"), reportText());
+    }
+
+    /**
+     * 场景 11：CHAR(10) 主键。行按主键配对，配对键是规范化后的主键值：不去掉尾部空格时两端的键对不上，
+     * 所有行都会被报成「仅源端有」加「仅目标端有」。两端数据相同应判一致（正向、反向都是）；达梦侧改一行后恰好报这一行。
+     * 分块大小取 2，让 CHAR 主键也走一遍跨块的翻页与按主键范围取数。
+     */
+    @ParameterizedTest(name = "[{index}] dm={0} caseSensitive={1}")
+    @MethodSource("dmInstances")
+    void charPrimaryKeyRowsArePaired(String dmUrl, String caseSensitive) throws Exception {
+        assertCaseSensitiveMode(dmUrl, caseSensitive);
+        String table = "char_pk_dm";
+        createMysqlTable(table, "code CHAR(10) PRIMARY KEY, v VARCHAR(20)");
+        execMysql("INSERT INTO " + table + " VALUES ('ab', 'a'), ('c', NULL), ('ab z', 'tail'), ('a  b', 'x')");
+        createDmTable(dmUrl, table, "\"code\" CHAR(10) PRIMARY KEY, \"v\" VARCHAR(20)");
+        execDm(dmUrl, "INSERT INTO \"" + table + "\" VALUES ('ab', 'a')");
+        execDm(dmUrl, "INSERT INTO \"" + table + "\" VALUES ('c', NULL)");
+        execDm(dmUrl, "INSERT INTO \"" + table + "\" VALUES ('ab z', 'tail')");
+        execDm(dmUrl, "INSERT INTO \"" + table + "\" VALUES ('a  b', 'x')");
+
+        String consistent = "| " + table + " | 一致 | 4 | 4 | 0 | 0 |";
+        assertEquals(0, execute(dmUrl, table, "--chunk-size", "2"), reportText());
+        assertTrue(reportText().contains(consistent), reportText());
+        assertEquals(0, executeReverse(dmUrl, table, "--chunk-size", "2"), reportText());
+        assertTrue(reportText().contains(consistent), reportText());
+
+        assertEquals(1, execDm(dmUrl, "UPDATE \"" + table + "\" SET \"v\" = 'changed' WHERE \"code\" = 'ab'"),
+                "应恰好改动一行");
+
+        assertEquals(1, execute(dmUrl, table, "--chunk-size", "2"), reportText());
+        assertTrue(reportText().contains("| " + table + " | 不一致 | 4 | 4 | 1 | 1 |"), reportText());
+        assertTrue(reportText().contains("| MISMATCH | ab | v | a | changed |\n"), reportText());
+        // 反向：达梦是源端
+        assertEquals(1, executeReverse(dmUrl, table, "--chunk-size", "2"), reportText());
+        assertTrue(reportText().contains("| MISMATCH | ab | v | changed | a |\n"), reportText());
+    }
+
+    /**
+     * 场景 12：BINARY(8) 与 VARBINARY(8) 列。实测两端取回的 BINARY(8) 都是右侧补 0x00 的定长字节（MySQL 驱动并不会去掉
+     * 尾部的 0x00），VARBINARY 不补位，所以这两种类型不需要像 CHAR 那样处理。两端数据相同应判一致；
+     * 达梦侧改了这一列后判不一致，明细以十六进制显示。
+     */
+    @ParameterizedTest(name = "[{index}] dm={0} caseSensitive={1}")
+    @MethodSource("dmInstances")
+    void binaryColumnsArePaddedOnBothSides(String dmUrl, String caseSensitive) throws Exception {
+        assertCaseSensitiveMode(dmUrl, caseSensitive);
+        String table = "binary_dm";
+        createMysqlTable(table, "id BIGINT PRIMARY KEY, b8 BINARY(8), vb VARBINARY(8)");
+        execMysql("INSERT INTO " + table + " VALUES (1, X'4142', X'4142'), (2, X'414200', X'414200'), (3, NULL, NULL)");
+        createDmTable(dmUrl, table, "\"id\" BIGINT PRIMARY KEY, \"b8\" BINARY(8), \"vb\" VARBINARY(8)");
+        // 字节用参数写入：达梦把字面量 X'..' 按整数转换后再存，不能代表真实存入的字节
+        execDm(dmUrl, "INSERT INTO \"" + table + "\" VALUES (?, ?, ?)", 1L, new byte[]{0x41, 0x42}, new byte[]{0x41, 0x42});
+        execDm(dmUrl, "INSERT INTO \"" + table + "\" VALUES (?, ?, ?)", 2L, new byte[]{0x41, 0x42, 0}, new byte[]{0x41, 0x42, 0});
+        execDm(dmUrl, "INSERT INTO \"" + table + "\" VALUES (3, NULL, NULL)");
+
+        // 先确认两端取回的原值都是补位的定长字节
+        try (Connection mysql = mysqlConnection(); Connection dm = dmConnection(dmUrl)) {
+            assertArrayEquals(new byte[]{0x41, 0x42, 0, 0, 0, 0, 0, 0},
+                    (byte[]) firstRowValue(mysql, MYSQL.getJdbcUrl(), table, "b8"), "MySQL 取回的 BINARY(8) 值");
+            assertArrayEquals(new byte[]{0x41, 0x42, 0, 0, 0, 0, 0, 0},
+                    (byte[]) firstRowValue(dm, dmUrl, table, "b8"), "达梦取回的 BINARY(8) 值");
+        }
+
+        String consistent = "| " + table + " | 一致 | 3 | 3 | 0 | 0 |";
+        assertEquals(0, execute(dmUrl, table), reportText());
+        assertTrue(reportText().contains(consistent), reportText());
+        assertEquals(0, executeReverse(dmUrl, table), reportText());
+        assertTrue(reportText().contains(consistent), reportText());
+
+        assertEquals(1, execDm(dmUrl, "UPDATE \"" + table + "\" SET \"b8\" = ?, \"vb\" = ? WHERE \"id\" = 1",
+                new byte[]{0x41, 0x43}, new byte[]{0x41, 0x43}), "应恰好改动一行");
+
+        assertEquals(1, execute(dmUrl, table), reportText());
+        assertTrue(reportText().contains("| MISMATCH | 1 | b8 | 4142000000000000 | 4143000000000000 |\n"), reportText());
+        assertTrue(reportText().contains("| MISMATCH | 1 | vb | 4142 | 4143 |\n"), reportText());
+        // 反向：达梦是源端
+        assertEquals(1, executeReverse(dmUrl, table), reportText());
+        assertTrue(reportText().contains("| MISMATCH | 1 | b8 | 4143000000000000 | 4142000000000000 |\n"), reportText());
+        assertTrue(reportText().contains("| MISMATCH | 1 | vb | 4143 | 4142 |\n"), reportText());
+    }
+
+    /**
      * 达梦驱动不接受「用户名/密码@主机」写法的连接地址：斜杠前的部分被当成主机名（这里按主机名 SYSDBA 去解析）。
      * 所以遮盖连接地址里的密码时不需要处理这种写法。驱动若在升级后开始接受它，这里会失败，提醒把这种写法也遮掉。
      */
@@ -462,6 +606,60 @@ class DmCompareIT {
     private String reportText() throws Exception {
         Path report = outDir.resolve("report.md");
         return Files.exists(report) ? Files.readString(report) : "<未生成报告>";
+    }
+
+    private static Connection mysqlConnection() throws SQLException {
+        return DriverManager.getConnection(MYSQL.getJdbcUrl(), MYSQL.getUsername(), MYSQL.getPassword());
+    }
+
+    /** MySQL 一侧建表（标识符不加引号，存成小写）。 */
+    private static void createMysqlTable(String table, String columnDefinitions) throws SQLException {
+        try (Connection conn = mysqlConnection(); Statement st = conn.createStatement()) {
+            st.execute("DROP TABLE IF EXISTS " + table);
+            st.execute("CREATE TABLE " + table + " (" + columnDefinitions + ")");
+        }
+    }
+
+    /** 在 MySQL 一侧执行一条写语句，返回影响的行数。 */
+    private static int execMysql(String sql) throws SQLException {
+        try (Connection conn = mysqlConnection(); Statement st = conn.createStatement()) {
+            return st.executeUpdate(sql);
+        }
+    }
+
+    /**
+     * 达梦一侧建表：表名加引号，清理时同样加引号；标识符由调用方加引号，列名存成小写，与 MySQL 一侧一致。
+     */
+    private void createDmTable(String dmUrl, String table, String columnDefinitions) throws SQLException {
+        this.dmUrl = dmUrl;
+        dmTables.add(table);
+        try (Connection conn = dmConnection(dmUrl); Statement st = conn.createStatement()) {
+            st.execute("DROP TABLE IF EXISTS \"" + table + "\"");
+            st.execute("CREATE TABLE \"" + table + "\" (" + columnDefinitions + ")");
+        }
+    }
+
+    /** 在达梦一侧执行一条写语句，返回影响的行数。 */
+    private static int execDm(String dmUrl, String sql) throws SQLException {
+        try (Connection conn = dmConnection(dmUrl); Statement st = conn.createStatement()) {
+            return st.executeUpdate(sql);
+        }
+    }
+
+    /** 在达梦一侧执行一条带参数的写语句（参数按给出的顺序绑定），返回影响的行数。 */
+    private static int execDm(String dmUrl, String sql, Object... params) throws SQLException {
+        try (Connection conn = dmConnection(dmUrl); PreparedStatement ps = conn.prepareStatement(sql)) {
+            for (int i = 0; i < params.length; i++) {
+                ps.setObject(i + 1, params[i]);
+            }
+            return ps.executeUpdate();
+        }
+    }
+
+    /** 取比对首行里某一列的原值，不经规范化；SQL 走方言 SPI，即真实比对用的那条。 */
+    private static Object firstRowValue(Connection conn, String url, String table, String name) throws SQLException {
+        TableSpec spec = new MetaLoader().loadTable(conn, table).orElseThrow();
+        return firstRow(conn, Dialects.of(url), spec).get(spec.columns().indexOf(column(spec, name)));
     }
 
     /** MySQL 一侧造一张含大对象列的表（3 行）：data 是 BLOB，note 是 TEXT。 */
