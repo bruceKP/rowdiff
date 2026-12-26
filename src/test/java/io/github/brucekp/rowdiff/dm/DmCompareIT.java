@@ -508,6 +508,28 @@ class DmCompareIT {
     }
 
     /**
+     * 场景 13：表名里的下划线。JDBC 元数据按表名取列时 _ 是通配符，查 a_1 的列时 aX1 的列也一起返回；
+     * 并进来的列在 a_1 里不存在，以前这张表被标为失败（无效的列名）。比对 a_1 应为一致。
+     */
+    @ParameterizedTest(name = "[{index}] dm={0} caseSensitive={1}")
+    @MethodSource("dmInstances")
+    void columnsOfSiblingTablesAreNotMerged(String dmUrl, String caseSensitive) throws Exception {
+        assertCaseSensitiveMode(dmUrl, caseSensitive);
+        createMysqlTable("a_1", "id BIGINT PRIMARY KEY, c1 VARCHAR(20)");
+        createMysqlTable("aX1", "id BIGINT PRIMARY KEY, c2 VARCHAR(20)");
+        execMysql("INSERT INTO a_1 VALUES (1, 'x'), (2, 'y')");
+        execMysql("INSERT INTO aX1 VALUES (1, 'x')");
+        createDmTable(dmUrl, "a_1", "\"id\" BIGINT PRIMARY KEY, \"c1\" VARCHAR(20)");
+        createDmTable(dmUrl, "aX1", "\"id\" BIGINT PRIMARY KEY, \"c2\" VARCHAR(20)");
+        execDm(dmUrl, "INSERT INTO \"a_1\" VALUES (1, 'x')");
+        execDm(dmUrl, "INSERT INTO \"a_1\" VALUES (2, 'y')");
+        execDm(dmUrl, "INSERT INTO \"aX1\" VALUES (1, 'x')");
+
+        assertEquals(0, execute(dmUrl, "a_1"), reportText());
+        assertTrue(reportText().contains("| a_1 | 一致 | 2 | 2 | 0 | 0 |"), reportText());
+    }
+
+    /**
      * 达梦驱动不接受「用户名/密码@主机」写法的连接地址：斜杠前的部分被当成主机名（这里按主机名 SYSDBA 去解析）。
      * 所以遮盖连接地址里的密码时不需要处理这种写法。驱动若在升级后开始接受它，这里会失败，提醒把这种写法也遮掉。
      */

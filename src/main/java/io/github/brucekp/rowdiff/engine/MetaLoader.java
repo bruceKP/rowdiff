@@ -48,6 +48,11 @@ public final class MetaLoader {
         List<ColumnSpec> columns = new ArrayList<>();
         try (ResultSet rs = md.getColumns(catalog, schema, storedName, null)) {
             while (rs.next()) {
+                // 表名参数里的 _ 和 % 是通配符：同一模式下名字相近的表（如 a_1 与 aX1）的列也会一起返回，
+                // 并进来的列在本表里不存在，后面的 SQL 会报「无效的列名」。只认 TABLE_NAME 与解析出的表名逐字相同的行
+                if (!storedName.equals(rs.getString("TABLE_NAME"))) {
+                    continue;
+                }
                 columns.add(new ColumnSpec(rs.getString("COLUMN_NAME"),
                         rs.getInt("DATA_TYPE"),
                         rs.getString("TYPE_NAME"),

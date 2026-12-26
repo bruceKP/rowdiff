@@ -4,7 +4,9 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import io.github.brucekp.rowdiff.CliMain;
 import io.github.brucekp.rowdiff.ConnectionFaults;
 import io.github.brucekp.rowdiff.demo.DemoDataGenerator;
+import io.github.brucekp.rowdiff.engine.MetaLoader;
 import io.github.brucekp.rowdiff.engine.Support.TableStatus;
+import io.github.brucekp.rowdiff.model.ColumnSpec;
 import io.github.brucekp.rowdiff.model.ReportModel;
 import io.github.brucekp.rowdiff.model.TableReport;
 import io.github.brucekp.rowdiff.report.HtmlReportParsing;
@@ -386,6 +388,31 @@ class CliEndToEndIT {
         assertTrue(md.contains("| MISMATCH | 2 | note | text-2 | changed |\n"), md);
     }
 
+    // ---- 表名里的下划线 ----
+
+    /**
+     * JDBC 元数据按表名取列时，表名里的 _ 是通配符：查 a_1 的列，aX1 的列也会一起返回。
+     * 并进来的列在 a_1 里不存在，以前这张表被标为失败（Unknown column 'c2'）。比对 a_1 应为一致。
+     */
+    @Test
+    void columnsOfSiblingTablesAreNotMerged() throws Exception {
+        createTable("a_1", "id BIGINT PRIMARY KEY, c1 VARCHAR(20)");
+        createTable("aX1", "id BIGINT PRIMARY KEY, c2 VARCHAR(20)");
+        exec(SOURCE, "INSERT INTO a_1 VALUES (1, 'x'), (2, 'y')");
+        exec(TARGET, "INSERT INTO a_1 VALUES (1, 'x'), (2, 'y')");
+        try (Connection conn = DriverManager.getConnection(
+                SOURCE.getJdbcUrl(), SOURCE.getUsername(), SOURCE.getPassword())) {
+            assertEquals(List.of("id", "c1"), new MetaLoader().loadTable(conn, "a_1").orElseThrow().columns().stream()
+                    .map(ColumnSpec::name).toList(), "a_1 的列里不应混进 aX1 的列");
+        }
+
+        int exit = CliMain.execute(args("a_1"));
+
+        String md = Files.readString(outDir.resolve("report.md"));
+        assertEquals(0, exit, md);
+        assertTrue(md.contains("| a_1 | 一致 | 2 | 2 | 0 | 0 |"), md);
+    }
+
     // ---- 未比对的列 ----
 
     /**
@@ -587,20 +614,52 @@ class CliEndToEndIT {
         assertEquals(reportBody(normal), reportBody(md), md);
     }
 
-    /** 连接打不开、读取元数据本身出错：整次运行仍以 2 结束，不生成报告。 */
+    /**
+     * 连接打不开：整次运行以 2 结束，不生成报告。
+     * 连接能打开但读不了元数据：读元数据出的 SQLException 也只把所在的表标为失败并写明原因，报告照常生成。
+     * 连接真的断了时每张表都会这样失败——有表失败、没有表不一致或缺表，退出码仍是 2。
+     */
     @Test
-    void connectionProblemsBeforeComparingStillFailTheRun() throws Exception {
+    void connectionProblemsBeforeComparingAreReportedPerTable() throws Exception {
         String table = "orders_connect";
         createTable(table, "id BIGINT PRIMARY KEY, v VARCHAR(20)");
 
         Output cannotOpen = run(() -> ConnectionFaults.executeOpeningFails("连接被拒绝（模拟）", args(table)));
         assertEquals(2, cannotOpen.exit(), cannotOpen.stderr());
         assertEquals("执行失败：连接被拒绝（模拟）", cannotOpen.stderr().trim());
+        assertFalse(Files.exists(outDir.resolve("report.md")), "连不上数据库时不生成报告");
 
         Output cannotRead = run(() -> ConnectionFaults.execute("getMetaData", "读取元数据失败（模拟）", args(table)));
-        assertEquals(2, cannotRead.exit(), cannotRead.stderr());
-        assertEquals("执行失败：读取元数据失败（模拟）", cannotRead.stderr().trim());
-        assertFalse(Files.exists(outDir.resolve("report.md")), "整次运行失败时不生成报告");
+
+        String md = Files.readString(outDir.resolve("report.md"));
+        assertEquals(2, cannotRead.exit(), md);
+        assertEquals("", cannotRead.stderr().trim(), cannotRead.stderr());
+        assertTrue(md.contains("| " + table + " | 失败：源端读取表 orders_connect 的元数据失败：读取元数据失败（模拟）；"
+                + "目标端读取表 orders_connect 的元数据失败：读取元数据失败（模拟） |"), md);
+    }
+
+    /**
+     * 读取某一张表的元数据出错（例如对这张表没有权限）：只有这张表记为失败并写明原因，
+     * 同一批里其余的表照常比对并出报告。有表失败、没有表不一致或缺表：退出码 2。
+     */
+    @Test
+    void metadataReadFailureIsIsolatedToThatTable() throws Exception {
+        String broken = "meta_broken";
+        String present = "orders_present";
+        createTable(broken, "id BIGINT PRIMARY KEY, v VARCHAR(20)");
+        createTable(present, "id BIGINT PRIMARY KEY, v VARCHAR(20)");
+
+        int[] exit = new int[1];
+        String stdout = captureStdout(() -> exit[0] = ConnectionFaults.executeMetadataReadFails(broken,
+                "SELECT command denied on table meta_broken（模拟）", args(broken, present)));
+
+        String md = Files.readString(outDir.resolve("report.md"));
+        assertEquals(2, exit[0], md);
+        String reason = "源端读取表 meta_broken 的元数据失败：SELECT command denied on table meta_broken（模拟）；"
+                + "目标端读取表 meta_broken 的元数据失败：SELECT command denied on table meta_broken（模拟）";
+        assertTrue(stdout.contains("[1/2] 表 " + broken + "：失败（" + reason + "）"), stdout);
+        assertTrue(md.contains("| " + broken + " | 失败：" + reason + " |"), md);
+        assertTrue(md.contains("| " + present + " | 一致 | 0 | 0 | 0 | 0 |"), md);
     }
 
     /**

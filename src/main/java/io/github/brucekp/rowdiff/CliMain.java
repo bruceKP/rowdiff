@@ -44,7 +44,7 @@ import java.util.stream.Collectors;
  * 入口。退出码：0=全部一致 / 1=有表不一致或表缺失（包括同时还有比对失败的表）/ 2=只有表失败，或参数、连接、IO 出错
  * （按表结果的退出码在 {@link #exitCode}；装配、连接数据库、读写文件出错的 2 由 {@link #run} 直接给出）。
  * 单张表的问题只影响这一张表，其余的表照常比对并生成报告：缺表记为 MISSING_TABLE；
- * 没有主键、主键由多列组成、表名匹配到多张表、两端主键列不同，都记为 FAILED 并写明原因。
+ * 没有主键、主键由多列组成、表名匹配到多张表、两端主键列不同、读取这张表的元数据出错，都记为 FAILED 并写明原因。
  */
 public final class CliMain {
 
@@ -239,8 +239,8 @@ public final class CliMain {
     }
 
     /**
-     * 一端的元数据加载结果。表不存在时 spec 与 error 都为空；加载时遇到问题（没有主键、表名匹配到多张表）时
-     * spec 为空，error 写明是哪一端的表出了什么问题；加载成功时 spec 是这一端的表规格。
+     * 一端的元数据加载结果。表不存在时 spec 与 error 都为空；加载时遇到问题（没有主键、表名匹配到多张表、
+     * 读取元数据出错）时 spec 为空，error 写明是哪一端的表出了什么问题；加载成功时 spec 是这一端的表规格。
      */
     private record SideLoad(Optional<TableSpec> spec, String error) {
         boolean missing() {
@@ -249,15 +249,18 @@ public final class CliMain {
     }
 
     /**
-     * 加载一端的表规格。元数据问题不往上抛，记在结果里，由调用方把这一张表标为失败；
-     * 数据库连接本身出错（SQLException）仍然往上抛。
+     * 加载一端的表规格。加载时的问题只关系到这一张表，不往上抛，记在结果里，由调用方把这一张表标为失败：
+     * 没有主键、主键由多列组成、表名匹配到多张表，以及读取元数据出错（SQLException，例如对这张表没有权限、
+     * 驱动对这个对象报错）。连接真的断了时，后面的表会逐个这样失败，整次运行的退出码仍是 2。
      */
-    private static SideLoad loadSide(MetaLoader loader, Connection conn, String side, String table)
-            throws SQLException {
+    private static SideLoad loadSide(MetaLoader loader, Connection conn, String side, String table) {
         try {
             return new SideLoad(loader.loadTable(conn, table), null);
         } catch (IllegalStateException e) {
             return new SideLoad(Optional.empty(), side + e.getMessage());
+        } catch (SQLException e) {
+            return new SideLoad(Optional.empty(), side + "读取表 " + table + " 的元数据失败："
+                    + (e.getMessage() == null ? e.toString() : e.getMessage()));
         }
     }
 
