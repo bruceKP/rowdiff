@@ -42,7 +42,8 @@ import java.util.stream.Collectors;
 
 /**
  * 入口。退出码：0=全部一致 / 1=有表不一致或表缺失（包括同时还有比对失败的表）/ 2=只有表失败，或参数、连接、IO 出错
- * （按表结果的退出码在 {@link #exitCode}；装配、连接数据库、读写文件出错的 2 由 {@link #run} 直接给出）。
+ * （按表结果的退出码在 {@link #exitCode}；装配、连接数据库、读写文件出错的 2 由 {@link #run} 直接给出，
+ * 内存溢出、类加载失败这类 Error 的 2 由 {@link #execute(UnaryOperator, String...)} 给出——1 只留给「有差异」）。
  * 单张表的问题只影响这一张表，其余的表照常比对并生成报告：缺表记为 MISSING_TABLE；
  * 没有主键、主键由多列组成、表名匹配到多张表、两端主键列不同、读取这张表的元数据出错，都记为 FAILED 并写明原因。
  */
@@ -62,6 +63,19 @@ public final class CliMain {
      * 正式入口不装饰；测试用它给真实连接加上故障（如关闭时抛异常），跑一次完整的运行。
      */
     static int execute(UnaryOperator<ConnectionFactory> decorator, String... args) {
+        try {
+            return parseAndRun(decorator, args);
+        } catch (Error e) {
+            // 内存溢出、类加载失败这类错误同样以退出码 2 结束：1 留给「有差异」，CI 会把它当成不一致。
+            // 说明可能原样带着连接地址，密码同样遮掉；堆栈跟在说明后面打到 stderr，排查用
+            System.err.println("执行失败：" + PasswordMasker.mask(e.getMessage() == null ? e.toString() : e.getMessage()));
+            e.printStackTrace();
+            return 2;
+        }
+    }
+
+    /** 解析参数并运行。解析和运行中抛出的 Exception 与 Error 原样往上抛，由 execute 换成退出码 2 和一行说明。 */
+    private static int parseAndRun(UnaryOperator<ConnectionFactory> decorator, String... args) {
         RowdiffCommand command = new RowdiffCommand();
         CommandLine commandLine = new CommandLine(command);
         // Picocli 的解析错误会把出错的参数原文写进提示（如多出来的位置参数恰好是带密码的连接地址）：

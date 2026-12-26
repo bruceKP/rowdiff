@@ -150,10 +150,13 @@ public final class Support {
             return DriverManager.getConnection(url, user, pass);
         }
 
-        /** 密码不进 toString：record 自动生成的写法会带出明文密码，这个对象一旦被打印进日志就泄露了。 */
+        /**
+         * 密码不进 toString：record 自动生成的写法会带出明文密码，这个对象一旦被打印进日志就泄露了。
+         * 连接地址里也可能写着密码（password= 参数，或 //用户:密码@主机），同样遮掉。
+         */
         @Override
         public String toString() {
-            return getClass().getSimpleName() + "[url=" + url + ", user=" + user + ", pass=****, driverClass="
+            return getClass().getSimpleName() + "[url=" + PasswordMasker.mask(url) + ", user=" + user + ", pass=****, driverClass="
                     + driver.driverClass() + "]";
         }
     }

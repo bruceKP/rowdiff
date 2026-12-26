@@ -33,6 +33,20 @@ class ConnectionFactoryTest {
         assertTrue(text.contains("com.mysql.cj.jdbc.Driver"), text);
     }
 
+    /** 连接地址里也可能写着密码（password= 参数，或 //用户:密码@主机）：toString 同样不能带出来。 */
+    @Test
+    void toStringHidesThePasswordInsideTheUrl() {
+        DriverManagerConnectionFactory factory = new DriverManagerConnectionFactory(
+                "jdbc:mysql://root:url-s3cret@localhost:3306/demo?password=param-s3cret", "root", PASSWORD,
+                new MysqlDialect());
+
+        String text = factory.toString();
+
+        assertFalse(text.contains("url-s3cret"), text);
+        assertFalse(text.contains("param-s3cret"), text);
+        assertTrue(text.contains("url=jdbc:mysql://root:****@localhost:3306/demo?password=****, user=root, pass=****"), text);
+    }
+
     /**
      * 驱动类不在 classpath 里（达梦驱动没有和 rowdiff.jar 一起放进 -cp 时就是这样）：
      * 打开连接时给出一句说明是哪个驱动、怎么带上的提示，原因仍然是 ClassNotFoundException。

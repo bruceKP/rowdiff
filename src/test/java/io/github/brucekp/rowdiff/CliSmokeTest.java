@@ -15,6 +15,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Arrays;
+import java.util.List;
 import java.util.function.IntSupplier;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -130,6 +131,33 @@ class CliSmokeTest {
     /** 错误输出的最后一行（前面可能夹着测试环境自己打到 stderr 的告警）。 */
     private static String lastLine(String stderr) {
         return stderr.lines().reduce("", (previous, line) -> line);
+    }
+
+    /**
+     * Error（内存溢出、类加载失败这一类）不能让程序以 1 结束：1 留给「有差异」，CI 会把它当成不一致。
+     * 以退出码 2 结束，错误输出先是一行「执行失败：」开头的说明，后面照常跟着堆栈，便于排查。
+     * 这里用连接工厂装饰器让打开连接时抛出一个 Error 的子类来模拟。
+     */
+    @Test
+    void errorsExitTwoWithAMessageAndTheStackTrace(@TempDir Path dir) {
+        int[] exit = new int[1];
+        String stderr = captureStderr(() -> exit[0] = CliMain.execute(factory -> () -> {
+            throw new SimulatedFatalError("模拟：致命错误");
+        }, with(UNREACHABLE, "--out", dir.toString())));
+
+        assertEquals(2, exit[0], stderr);
+        List<String> lines = stderr.lines().filter(line -> !line.isBlank() && !line.startsWith("SLF4J:")).toList();
+        assertEquals("执行失败：模拟：致命错误", lines.get(0), stderr);
+        // 说明之后是异常本身和堆栈
+        assertEquals(CliSmokeTest.class.getName() + "$SimulatedFatalError: 模拟：致命错误", lines.get(1), stderr);
+        assertTrue(stderr.contains("\tat io.github.brucekp.rowdiff.CliMain."), "应保留堆栈：" + stderr);
+    }
+
+    /** 测试用的 Error 子类：只是为了让抛出的东西不是 Exception。 */
+    private static final class SimulatedFatalError extends Error {
+        SimulatedFatalError(String message) {
+            super(message);
+        }
     }
 
     /** 必填项齐全的基础参数：用来构造「多出来一个位置参数」这类解析错误。 */
