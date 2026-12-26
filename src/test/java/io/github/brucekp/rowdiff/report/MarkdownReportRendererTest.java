@@ -297,4 +297,18 @@ class MarkdownReportRendererTest {
                 共 1 表，一致 1 表。
                 """.formatted(startedAt), md);
     }
+
+    /**
+     * 遮盖的边界（README「已知局限」里列了这一条）：//用户名:密码@主机 里的用户名含未经编码的 @ 时，
+     * 遮盖规则认不出这一段用户信息，密码原样留下。这里锁定这个行为；以后遮盖规则改了，README 那条局限要同步改。
+     */
+    @Test
+    void passwordIsNotMaskedWhenTheUserNameContainsAnUnencodedAtSign() {
+        RunInfo info = new RunInfo(1L, 2L, 5000, "jdbc:mysql://us@er:pw-s3cret@src:3306/demo", "jdbc:dm://tgt:5236",
+                "/tmp/out/report.md");
+
+        String md = new MarkdownReportRenderer().render(new ReportModel(info, List.of()));
+
+        assertTrue(md.contains("- 源库：jdbc:mysql://us@er:pw-s3cret@src:3306/demo"), md);
+    }
 }

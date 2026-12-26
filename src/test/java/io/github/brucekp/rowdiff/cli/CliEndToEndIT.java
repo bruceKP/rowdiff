@@ -413,6 +413,25 @@ class CliEndToEndIT {
         assertTrue(md.contains("| a_1 | 一致 | 2 | 2 | 0 | 0 |"), md);
     }
 
+    // ---- -t 的写法 ----
+
+    /**
+     * -t 只写表名，不支持「库.表」「模式.表」的写法：给的名字被原样当成表名去找，写成 demo.<表名> 的结果是表缺失，
+     * 哪怕这个表就在当前的库里。要比对哪个库（MySQL 的库写在连接地址里）、哪个模式（达梦是登录用户的模式）里的表，
+     * 由连接地址和登录用户决定。README「已知局限」里写了这一条。
+     */
+    @Test
+    void schemaQualifiedTableNameIsLookedUpAsItself() throws Exception {
+        String table = "plain_table";
+        createTable(table, "id BIGINT PRIMARY KEY, v VARCHAR(20)");
+
+        int exit = CliMain.execute(args("demo." + table));
+
+        String md = Files.readString(outDir.resolve("report.md"));
+        assertEquals(1, exit, md);
+        assertTrue(md.contains("| demo.plain_table | 表缺失（源端与目标端都不存在） |"), md);
+    }
+
     // ---- 未比对的列 ----
 
     /**
