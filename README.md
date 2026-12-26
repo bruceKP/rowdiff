@@ -108,7 +108,7 @@ Markdown 报告可以直接贴进工单或合并请求：
 3. **行级明细。** 块摘要不同的块，两端数据按主键配对、逐列比较，给出三类明细：两端不同、仅源端有、仅目标端有，
    并列出两边的值。
 
-每张表有四种状态：一致、不一致、表缺失、失败。一张表出的问题只影响这一张表：没有主键、主键对不上、
+每张表有四种状态：一致、不一致、表缺失、失败。一张表出的问题只影响这一张表：没有主键、主键对不上、读不到这张表的元数据、
 查询中途出错，都只把这张表记为失败，其余的表照常比对。差异行数始终全量统计；明细默认每张表最多保留
 1000 行（`--max-detail`），超出时报告里会注明。
 
@@ -227,9 +227,12 @@ Usage: rowdiff [-hV] [--include-lob] [--chunk-size=<chunkSize>]
 ```
 
 连接地址以 `jdbc:mysql://` 或 `jdbc:dm://` 开头（`jdbc:mariadb://` 也按 MySQL 处理），其他前缀会被拒绝。
-密码建议用 `--source-pass`、`--target-pass` 传，不要写进地址。两个 MySQL 8 之间比对时，如果地址里写了
-`useSSL=false`，还要加上 `allowPublicKeyRetrieval=true`，否则在一个刚启动、还没有连接成功登录过的 MySQL 8
-容器上会报 `Public Key Retrieval is not allowed`。
+密码建议用 `--source-pass`、`--target-pass` 传，不要写进地址。地址里写了 `useSSL=false` 时，还要加上
+`allowPublicKeyRetrieval=true`。这是建立连接时的限制，与比对的方向无关，造数和比对都一样：用这样的地址连接一个
+还没有连接成功登录过的 MySQL 8，或者连接一个新建的、还没有登录过的账号时，会报 `Public Key Retrieval is not allowed`。
+`-t` 只写表名，不支持 `库.表`（MySQL）或 `模式.表`（达梦）的写法：给的名字会被原样当成表名去找，写成 `demo.orders`
+的结果是「表缺失」，哪怕这个表就在当前的库里。要比对哪个库、哪个模式里的表，由连接地址（MySQL 的库写在地址里）
+和登录用户（达梦按登录用户的模式）决定。
 
 ## 退出码
 
@@ -239,8 +242,8 @@ Usage: rowdiff [-hV] [--include-lob] [--chunk-size=<chunkSize>]
 | 1 | 有表不一致，或有表缺失。同时还有比对失败的表时，仍是 1 |
 | 2 | 有表比对失败，且没有任何表不一致或缺失；或者运行本身出错：参数错误、连不上数据库、读写文件失败、内存溢出这一类严重错误 |
 
-记为「失败」的表，报告里会写明原因，例如没有主键、主键由多列组成、两端的主键列名不同。退出码 2 的运行
-不一定有报告：参数错误和连不上数据库发生在比对之前，这时什么都不会写。
+记为「失败」的表，报告里会写明原因，例如没有主键、主键由多列组成、两端的主键列名不同、读取这张表的元数据出错。
+退出码 2 的运行不一定有报告：参数错误和连不上数据库发生在比对之前，这时什么都不会写。
 
 ## 开发与测试
 
@@ -250,14 +253,15 @@ mvn test "-Dtest=*Test,TableComparatorIT,CliEndToEndIT,CliParallelIT"
 mvn -Pdm test
 ```
 
-- `mvn test` 跑单元测试，共 104 个。
-- 第二条加上三个基于 Testcontainers 的集成测试类，共 151 个，需要本机有 Docker。Maven 默认只选名字以 `Test`
+- `mvn test` 跑单元测试，共 122 个。
+- 第二条加上三个基于 Testcontainers 的集成测试类，共 175 个，需要本机有 Docker。Maven 默认只选名字以 `Test`
   结尾的类，以 `IT` 结尾的集成测试类必须像这样显式列出。
-- 第三条是达梦跨库测试，共 18 个，需要本机有达梦驱动和两个达梦实例（5236 端口大小写不敏感、5237 端口大小写敏感，
+- 第三条是达梦跨库测试，共 28 个，需要本机有达梦驱动和两个达梦实例（5236 端口大小写不敏感、5237 端口大小写敏感，
   账号都是 `SYSDBA` / `SYSDBA`，启动方式见 `docker-compose.yml` 和 `scripts/dm8-sensitive.sh`）。它不在 CI 里：
-  GitHub Actions 只跑第二条命令，见 `.github/workflows/build.yml`。
+  GitHub Actions 跑的是第二条命令，见 `.github/workflows/build.yml`；打包发布前跑的也是这条命令，见
+  `.github/workflows/release.yml`。
 
-推送 `v*` 标签时，`.github/workflows/release.yml` 会构建 `rowdiff.jar` 并附到对应的 Release 上。
+推送 `v*` 标签时，`.github/workflows/release.yml` 先跑一遍回归测试，通过后构建 `rowdiff.jar` 并附到对应的 Release 上。
 
 ## Roadmap
 
@@ -287,19 +291,35 @@ mvn -Pdm test
 - **时间列的比较和时区有关。** TIMESTAMP 列按 JVM 默认时区下的墙钟文本比较，精确到毫秒。不要在 MySQL 的地址里写与 JVM
   时区不同的 `connectionTimeZone`（旧名 `serverTimezone`）：实测 JVM 时区为 UTC 而地址里写 `Asia/Shanghai` 时，
   10 万行的时间列全部被报成相差 8 小时；地址里不写这个参数时，造数和比对在 UTC+8 或 UTC 下运行，结果相同。
+- **`TINYINT(1)` 里存了 0、1 之外的值时会报不一致。** MySQL 驱动把 `TINYINT(1)` 取回成布尔值，非 0 都算真；达梦取回的是数字。
+  实测（MySQL 8.0.46 的 `TINYINT(1)` 对达梦 8.1.2.114 的 `TINYINT`）：MySQL 作源端时，存了 2 或 -1 的行报不一致（`1` 对 `2`、
+  `1` 对 `-1`）；达梦作源端时 0 和 1 也报不一致（`0` 对 `false`）。这样的列用 `--ignore-columns` 排除。
+- **MySQL 的 `YEAR` 列取回的是日期。** `2025` 取成 `2025-01-01`。达梦没有 `YEAR` 类型（建表时会被拒绝），这一列迁移到另一端后
+  如果是整数，两端数据相同也报不一致（实测 `2025-01-01` 对 `2025`）。这样的列用 `--ignore-columns` 排除。
+- **`BIT(n)`（n 大于 1）与达梦的带时区偏移的时间类型比对不了。** MySQL 的 `BIT(n)`（n 大于 1）取回的是字节数组，rowdiff 把它
+  当数字处理会出错，这张表记为失败。达梦的 `TIME WITH TIME ZONE`、`TIMESTAMP WITH TIME ZONE` 列：达梦作源端时按取值的字符串
+  原样比较，字符串里带着时区偏移（如 `12:34:56 +08:00`），与 MySQL 取回的时间对不上，两端数据相同也报不一致；MySQL 作源端、
+  而这一列在 MySQL 里是 `TIME` 时，达梦取回的值转不成时间，这张表记为失败。这样的列用 `--ignore-columns` 排除。
+- **时间值的比较精度固定为毫秒。** 时间列只比较到毫秒，`DATETIME(6)`、`TIMESTAMP(6)` 这类列在微秒上的差异会被判为一致。
 - **大对象列默认不比。** BLOB、CLOB、NCLOB、LONGVARCHAR、LONGVARBINARY 类型的列（按源端的列定义判断）默认跳过，
   两端视为相同；加 `--include-lob` 才参与比对。MySQL 的 `TEXT` 属于这一类。
 - **只比两端都有的列。** 列按名称匹配，不区分大小写；只在一端存在的列不比对（rowdiff 不比对表结构），但会在报告的
   「未比对的列」一节里列出来：表的状态是「一致」，只说明参与比对的列一致。默认跳过的大对象列和被 `--ignore-columns`
   排除的列同样列在这一节；所有列都参与了比对时没有这一节。
+- **比对期间两端不要有写入。** rowdiff 不提供一致性快照：一张表的行数、分块摘要和差异明细是先后取出来的，比对期间某一端
+  有写入时，同一行可能在两次取数之间变了，报告里会出现实际上并不存在的差异。建议在停止写入或低峰时运行。
+- **只测试过普通表。** 视图在元数据里没有主键，会按「无主键」记为失败（实测 MySQL 8.0.46 与达梦 8.1.2.114）；
+  同义词没有测试过。
 - **`--max-connections` 限制的是同时执行的查询数，不是连接数。** 每张正在比对的表占两个连接（源端、目标端各一个），
   所以比对期间的连接数约为并行表数的 2 倍；比对前读元数据时两端各用一个连接。
 - **密码遮盖有边界。** 连接地址里的密码写进报告和控制台之前会换成 `****`，包括 `password=` 参数的值和
-  `://用户:密码@主机` 里的密码。遮不到的情况有四种：`://用户:密码@主机` 里的密码含未经 URL 编码的 `/`、`?`、
-  `#`；地址里没有 `://`（这时用户信息里的密码不遮）；`password=` 的值里含未经编码的 `&`，`&` 后面的部分会原样
-  留下；MySQL 的 `address=(host=…)(password=…)` 写法。所以请用 `--source-pass`、`--target-pass` 传密码。
+  `://用户:密码@主机` 里的密码。遮不到的情况比如下面这些：`://用户:密码@主机` 里的密码含未经 URL 编码的 `/`、`?`、
+  `#`；`://用户名:密码@主机` 里的用户名含未经编码的 `@`（这时整段用户信息都不遮，密码原样留下）；地址里没有 `://`
+  （这时用户信息里的密码不遮）；`password=` 的值里含未经编码的 `&`，`&` 后面的部分会原样留下；MySQL 的
+  `address=(host=…)(password=…)` 写法。所以请用 `--source-pass`、`--target-pass` 传密码。
 - **主键列不能写进 `--ignore-columns`。** 写进去会让整次运行报参数错误并返回 2。
 
 ## 许可
 
-[MIT](LICENSE)
+rowdiff 自身的代码以 [MIT](LICENSE) 许可发布。`rowdiff.jar` 里还打包了若干第三方组件（Picocli、Jackson、FreeMarker、
+MySQL Connector/J、Protocol Buffers），它们的许可证各不相同，见 [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md)。
